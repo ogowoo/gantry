@@ -26,6 +26,7 @@ const IA_I18N = {
     "maskseg": "正在选取主体…", "masksegok": "已生成选区（可用画笔修正）",
     "masknone": "没有选区（先 AI 选取或用画笔画）", "maskapplied": "已应用，保存 {v}",
     "maskundo": "撤销", "maskredo": "重做",
+    "needtoken": "本服务启用了 api_token，请输入访问令牌（只保存在本机浏览器）",
     "aieditph": "AI 重绘选区，如：换成蓝天白云", "aieditrun": "AI 重绘选区",
     "aiediting": "云端重绘中（可能较慢）…", "aieditok": "已生成 {v}（云端 {p}）",
   },
@@ -53,6 +54,7 @@ const IA_I18N = {
     "applyfill": "填充選區", "applyoutline": "描邊", "applybg": "按選區去背景",
     "maskseg": "正在選取主體…", "masksegok": "已生成選區（可用畫筆修正）",
     "masknone": "沒有選區（先 AI 選取或用畫筆畫）", "maskapplied": "已應用，儲存 {v}",
+    "needtoken": "本服務啟用了 api_token，請輸入訪問令牌（只保存在本機瀏覽器）",
     "aieditph": "AI 重繪選區，如：換成藍天白雲", "aieditrun": "AI 重繪選區",
     "aiediting": "雲端重繪中（可能較慢）…", "aieditok": "已生成 {v}（雲端 {p}）",
   },
@@ -84,6 +86,7 @@ const IA_I18N = {
     "maskseg": "Selecting subject…", "masksegok": "Selection ready (refine with brush)",
     "masknone": "No selection (AI select or paint first)",
     "maskapplied": "Applied, saved {v}",
+    "needtoken": "This service requires an api_token (stored only in this browser)",
     "aieditph": "AI repaint selection, e.g. blue sky", "aieditrun": "AI repaint selection",
     "aiediting": "Cloud repainting (may be slow)…", "aieditok": "Generated {v} (cloud {p})",
   },
@@ -99,12 +102,29 @@ function tr(k, vars) {
   return s;
 }
 
-async function iaApi(path, opts = {}) {
+function iaToken() {
+  // 与主界面 cards.js apiToken() 一致：新键 gantry-token，旧键 cbp-token 兜底。
+  // （此前只读新键：主界面靠旧键能用时，本页全部 API 401——实测用户踩到。）
+  try {
+    return localStorage.getItem("gantry-token") || localStorage.getItem("cbp-token") || "";
+  } catch (e) { return ""; }
+}
+
+async function iaApi(path, opts = {}, _retried) {
   const o = Object.assign({}, opts);
   o.headers = Object.assign({}, o.headers || {});
-  try { const tk = localStorage.getItem("gantry-token"); if (tk) o.headers["X-Gantry-Token"] = tk; } catch (e) {}
+  const tk = iaToken();
+  if (tk) o.headers["X-Gantry-Token"] = tk;
   o.headers["X-Gantry-Lang"] = LANG;
   const r = await fetch("/v1/plugins/image-agent/api/" + path, o);
+  if (r.status === 401 && !_retried) {
+    // 与主界面同款兜底：401 时询问一次 token、记住（仅本机浏览器）并重试。
+    const input = window.prompt(tr("needtoken"), tk || "");
+    if (input && input.trim()) {
+      try { localStorage.setItem("gantry-token", input.trim()); } catch (e) {}
+      return iaApi(path, opts, true);
+    }
+  }
   let body = null;
   try { body = await r.json(); } catch (e) { /* 非 JSON */ }
   if (!r.ok) {
