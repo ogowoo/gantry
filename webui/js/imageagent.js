@@ -12,6 +12,13 @@ const IA_I18N = {
     "done": "完成：已保存 {v}", "failed": "失败", "no_versions": "（无操作记录）",
     "need_select": "请先选择一个项目", "select_op": "请选择操作", "empty_ops": "（暂无操作）",
     "bad_params": "参数不合法", "exported": "已导出 {f}",
+    "ai": "AI 编辑（Phase 2）", "aitask": "用自然语言描述修改要求",
+    "aitaskph": "例如：裁出中间标志，放大到 200 宽，去掉白底",
+    "aiplan": "分析并生成计划", "aistatus": "计划状态", "aiapprove": "批准执行",
+    "aireject": "拒绝", "aiplanning": "正在分析并生成计划…",
+    "aiplanned": "计划已生成，请审阅后批准或拒绝", "aiapproved": "已批准，执行完成",
+    "airejected": "已拒绝该计划", "ainoplan": "（还没有计划）",
+    "ainote": "说明", "aireason": "原因",
   },
   tw: {
     "phase": "Phase 1 · 本地引擎", "back": "返回控制台", "projects": "圖像專案",
@@ -24,6 +31,13 @@ const IA_I18N = {
     "done": "完成：已儲存 {v}", "failed": "失敗", "no_versions": "（無操作記錄）",
     "need_select": "請先選擇一個專案", "select_op": "請選擇操作", "empty_ops": "（暫無操作）",
     "bad_params": "參數不合法", "exported": "已匯出 {f}",
+    "ai": "AI 編輯（Phase 2）", "aitask": "用自然語言描述修改要求",
+    "aitaskph": "例如：裁出中間標誌，放大到 200 寬，去掉白底",
+    "aiplan": "分析並生成計畫", "aistatus": "計畫狀態", "aiapprove": "批准執行",
+    "aireject": "拒絕", "aiplanning": "正在分析並生成計畫…",
+    "aiplanned": "計畫已生成，請審閱後批准或拒絕", "aiapproved": "已批准，執行完成",
+    "airejected": "已拒絕該計畫", "ainoplan": "（還沒有計畫）",
+    "ainote": "說明", "aireason": "原因",
   },
   en: {
     "phase": "Phase 1 · local engine", "back": "Back to console", "projects": "Projects",
@@ -38,6 +52,13 @@ const IA_I18N = {
     "no_versions": "(no operations)", "need_select": "Pick a project first",
     "select_op": "Pick an operation", "empty_ops": "(none)", "bad_params": "Invalid parameters",
     "exported": "Exported {f}",
+    "ai": "AI edit (Phase 2)", "aitask": "Describe the edit in natural language",
+    "aitaskph": "e.g. crop the central logo, resize to 200 wide, remove white bg",
+    "aiplan": "Analyze & plan", "aistatus": "Plan status", "aiapprove": "Approve & run",
+    "aireject": "Reject", "aiplanning": "Analyzing and planning…",
+    "aiplanned": "Plan ready — review, then approve or reject",
+    "aiapproved": "Approved and executed", "airejected": "Plan rejected",
+    "ainoplan": "(no plan yet)", "ainote": "note", "aireason": "reason",
   },
 };
 let LANG = "zh";
@@ -109,6 +130,7 @@ async function selectProject(id, keepView) {
   } catch (e) { iaToast(tr("failed") + ": " + e.detail, true); return; }
   renderDetail();
   await loadProjects();
+  await refreshPlan();
   await draw();
 }
 
@@ -332,8 +354,85 @@ window.addEventListener("resize", () => { if (stage) draw(); });
 
 $("back").onclick = () => { location.href = "/ui/"; };
 
+/* ── Phase 2：AI 编辑计划 ── */
+function renderPlan(plan) {
+  const box = $("aiPlanBox");
+  if (!plan || !plan.plan_id) { box.style.display = "none"; return; }
+  box.style.display = "";
+  $("aiPlanStatus").textContent = plan.status || "";
+  const decided = (plan.review && plan.review.decided_at) || "";
+  $("aiPlanMeta").textContent =
+    (plan.task_text || "").slice(0, 80) + (decided ? ` · ${decided}` : "");
+  const list = $("aiStepList");
+  list.innerHTML = "";
+  (plan.steps || []).forEach(s => {
+    const li = document.createElement("li");
+    li.className = s.status === "failed" ? "fail" : (s.status === "done" ? "ok" : "");
+    const params = s.op === "note" ? "" : " " + JSON.stringify(s.params || {});
+    const reason = s.reason ? ` — ${s.reason}` : "";
+    li.textContent = `${s.step_id} [${s.op}]${params}${reason}` +
+      (s.op === "note" ? `（${tr("ainote")}）` : "");
+    if (s.op === "note") li.style.fontStyle = "italic";
+    list.appendChild(li);
+  });
+  const awaiting = plan.status === "awaiting_review";
+  $("aiApprove").disabled = !awaiting;
+  $("aiReject").disabled = !awaiting;
+}
+
+async function refreshPlan() {
+  if (!iaState.current) return;
+  try {
+    const r = await iaApi("plan?id=" + encodeURIComponent(iaState.current));
+    renderPlan(r.plan);
+  } catch (e) { /* 无计划时静默 */ }
+}
+
+$("aiPlanBtn").onclick = async () => {
+  if (!iaState.current) { iaToast(tr("need_select"), true); return; }
+  const task = ($("aiTask").value || "").trim();
+  if (!task) { iaToast(tr("aitask"), true); return; }
+  iaToast(tr("aiplanning"));
+  try {
+    const r = await iaApi("plan", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: iaState.current, task }),
+    });
+    renderPlan(r.plan);
+    iaToast(tr("aiplanned"));
+  } catch (e) { iaToast(tr("failed") + ": " + (e.detail || e.message), true); }
+};
+
+$("aiApprove").onclick = async () => {
+  if (!iaState.current) return;
+  iaToast(tr("running", { op: "plan" }));
+  try {
+    const r = await iaApi("plan/approve", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: iaState.current }),
+    });
+    renderPlan(r.plan);
+    iaToast(r.plan.status === "completed" ? tr("aiapproved")
+                                           : tr("failed") + ": " + (r.plan.error || ""));
+    await loadProjects(iaState.current);
+  } catch (e) { iaToast(tr("failed") + ": " + (e.detail || e.message), true); }
+};
+
+$("aiReject").onclick = async () => {
+  if (!iaState.current) return;
+  try {
+    const r = await iaApi("plan/reject", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: iaState.current }),
+    });
+    renderPlan(r.plan);
+    iaToast(tr("airejected"));
+  } catch (e) { iaToast(tr("failed") + ": " + (e.detail || e.message), true); }
+};
+
 /* ── 启动 ── */
 (async function init() {
   document.querySelectorAll("[data-i]").forEach(el => { el.textContent = tr(el.dataset.i); });
+  document.querySelectorAll("[data-i-ph]").forEach(el => { el.placeholder = tr(el.dataset.iPh); });
   try { await loadProjects(); } catch (e) { iaToast(tr("failed") + ": " + (e.detail || e.message), true); }
 })();

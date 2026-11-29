@@ -39,6 +39,9 @@ def _load_sibling(name: str):
 
 project = _load_sibling("project")
 ops = _load_sibling("ops_protocol")
+edit_plan = _load_sibling("edit_plan")
+planner = _load_sibling("planner")
+vision = _load_sibling("vision")
 
 _ENGINE_FNS = {}
 
@@ -146,6 +149,17 @@ def _cfg(ctx: Any) -> dict:
     return dict(ctx.config or {})
 
 
+_MEDIA_BY_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                 ".webp": "image/webp", ".bmp": "image/bmp",
+                 ".tif": "image/tiff", ".tiff": "image/tiff"}
+
+
+def _bad_request(exc: Exception):
+    """业务校验错误 → HTTP 400（dispatch 只映射 PluginError→404，其余冒泡成 500；
+    Phase 1 复查瑕疵 1：参数/状态错误应回 400 而非 500）。"""
+    raise HTTPException(400, str(exc)[:500]) from exc
+
+
 async def _api_projects(request):
     root = _workspace_root()
     return {"projects": project.list_projects(root)}
@@ -168,17 +182,20 @@ async def _api_create(request):
         raise HTTPException(400, "data_b64 不是合法 base64")
     if not data:
         raise HTTPException(400, "上传的图片是空文件")
-    # 解码校验 + 尺寸上限（防超大图直接落盘）
-    import cv2
-    import numpy as np
-    decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
-    if decoded is None:
-        raise HTTPException(400, "无法解码上传的图片（格式损坏或不受支持）")
-    mp = decoded.shape[0] * decoded.shape[1] / 1_000_000
-    max_mp = float(_cfg(_CTX).get("max_input_megapixels", 25))
-    if mp > max_mp:
-        raise HTTPException(400, f"图片 {mp:.1f}MP 超过上限 {max_mp}MP")
-    m = project.create(root, name, filename, data)
+    try:
+        # 解码/格式校验在 project.create 前置完成（v001 需要解码结果转码 PNG）
+        import cv2
+        import numpy as np
+        decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
+        if decoded is None:
+            raise ValueError("无法解码上传的图片（格式损坏或不受支持）")
+        mp = decoded.shape[0] * decoded.shape[1] / 1_000_000
+        max_mp = float(_cfg(_CTX).get("max_input_megapixels", 25))
+        if mp > max_mp:
+            raise ValueError(f"图片 {mp:.1f}MP 超过上限 {max_mp}MP")
+        m = project.create(root, name, filename, data)
+    except ValueError as exc:
+        _bad_request(exc)
     return {"ok": True, "project": m}
 
 
@@ -188,6 +205,12 @@ async def _api_project(request):
     pid, which = str(q.get("id") or ""), str(q.get("which") or "source")
     if which == "source":
         p = project.source_path(root, pid)
+        # 按源图真实格式回 Content-Type（Phase 1 复查瑕疵 3：不再恒 png）
+        manifest = project.load(root, pid)
+        ext = "." + str(manifest.get("source_format") or
+                        p.suffix.lstrip(".") or "png").lower()
+        media = _MEDIA_BY_EXT.get(ext, "image/png")
+        return Response(content=p.read_bytes(), media_type=media)
     elif which.startswith("export:"):
         # 导出文件下载：只允许 exports/ 内的纯文件名
         fname = which[len("export:"):]
@@ -196,6 +219,8 @@ async def _api_project(request):
         p = project._project_dir(root, pid) / "exports" / fname
         if not p.is_file():
             raise HTTPException(404, "导出文件不存在")
+        media = _MEDIA_BY_EXT.get(p.suffix.lower(), "image/png")
+        return Response(content=p.read_bytes(), media_type=media)
     else:
         p = project.version_path(root, pid, which)
     return Response(content=p.read_bytes(), media_type="image/png")
@@ -213,25 +238,141 @@ async def _api_project_op(request):
     pid = str(body.get("id") or "")
     op = str(body.get("op") or "")
     params = body.get("params") or {}
-    src = project.source_path(root, pid)
-    manifest = project.load(root, pid)
-    pdir = project._project_dir(root, pid)
-    record = ops.execute(
-        root, pid, op, params, _engine_fn(op),
-        lambda data, note: project.save_version(root, pid, data, note),
-        source_file=src,
-        input_version=str(manifest.get("current_version") or "v001"),
-        project_dir=pdir)
+    try:
+        src = project.source_path(root, pid)
+        manifest = project.load(root, pid)
+        pdir = project._project_dir(root, pid)
+        record = ops.execute(
+            root, pid, op, params, _engine_fn(op),
+            lambda data, note: project.save_version(root, pid, data, note),
+            source_file=src,
+            input_version=str(manifest.get("current_version") or "v001"),
+            project_dir=pdir)
+    except ValueError as exc:
+        _bad_request(exc)
     return {"ok": True, "operation": record}
 
 
 async def _api_project_export(request):
     root = _workspace_root()
     body = await request.json()
-    out = project.export(root, str(body.get("id") or ""),
-                         str(body.get("version") or ""),
-                         str(body.get("fmt") or "png"))
+    try:
+        out = project.export(root, str(body.get("id") or ""),
+                             str(body.get("version") or ""),
+                             str(body.get("fmt") or "png"))
+    except ValueError as exc:
+        _bad_request(exc)
     return {"ok": True, "export": out}
+
+
+# ── Phase 2：AI 编辑计划（vision 分析 → LLM 规划 → 人工确认 → 执行） ──
+
+def _default_llm_fn():
+    """文本规划模型：插件 config planner_model 指定 provider，否则第一个**可用**的
+    （有 base_url + API Key；未配置的 provider 跳过——实测选了没配 Key 的 openai 会 500）。"""
+    from gantry import bridge as _b
+    cfg_model = str(_cfg(_CTX).get("planner_model") or "").strip()
+    providers = _b.PROVIDERS or {}
+
+    def _usable(p) -> bool:
+        try:
+            return bool(getattr(p, "base_url", None) and p.current_api_key())
+        except Exception:
+            return False
+
+    prov = name = None
+    if cfg_model:
+        want = cfg_model.split("/", 1)[0]
+        if want in providers and _usable(providers[want]):
+            prov, name = providers[want], want
+    if prov is None:
+        for n, p in providers.items():
+            if _usable(p):
+                prov, name = p, n
+                break
+    if prov is None:
+        raise ValueError("没有可用的规划模型 Provider（请在 config providers 配置 API Key）")
+    model = cfg_model.split("/", 1)[1] if "/" in cfg_model else ""
+    if not model:
+        # provider 的默认模型：models 列表第一个（config providers.<name>.models）
+        models = list(getattr(prov, "models", None) or [])
+        model = models[0] if models else str(getattr(prov, "default_model", "") or "")
+    if not model:
+        raise ValueError(f"Provider {name} 没有可用模型（config providers.{name}.models 为空）")
+
+    async def _fn(m: str, messages: list) -> str:
+        return await prov.complete(m or model, messages)
+    return _fn, (f"{name}/{model}" if model else name)
+
+
+async def _api_plan_create(request):
+    """生成编辑计划（vision 分析 + LLM 规划）→ awaiting_review。"""
+    root = _workspace_root()
+    body = await request.json()
+    pid = str(body.get("id") or "")
+    task = str(body.get("task") or "").strip()
+    if not task:
+        raise HTTPException(400, "task 不能为空")
+    cfg = _cfg(_CTX)
+    vmodel = str(cfg.get("vision_model") or "")
+
+    async def _vision_fn(b64, w, h, model=""):
+        return await vision.analyze(b64, w, h, model=model or vmodel)
+
+    try:
+        llm_fn, used = _default_llm_fn()
+    except ValueError as exc:
+        _bad_request(exc)
+    try:
+        plan = await planner.make_plan(
+            root, pid, task, vision_fn=_vision_fn, llm_fn=llm_fn,
+            model=str(cfg.get("planner_model") or ""))
+    except ValueError as exc:
+        _bad_request(exc)
+    plan["planner_model"] = used
+    pdir = project._project_dir(root, pid)
+    edit_plan.save_plan(pdir, plan)
+    return {"ok": True, "plan": plan}
+
+
+async def _api_plan_get(request):
+    root = _workspace_root()
+    pid = str(request.query_params.get("id") or "")
+    try:
+        pdir = project._project_dir(root, pid)
+    except ValueError as exc:
+        _bad_request(exc)
+    return {"ok": True, "plan": edit_plan.load_plan(pdir)}
+
+
+async def _api_plan_approve(request):
+    root = _workspace_root()
+    body = await request.json()
+    pid = str(body.get("id") or "")
+    try:
+        src = project.source_path(root, pid)
+        manifest = project.load(root, pid)
+        plan = await planner.approve(
+            root, pid, decided_by="user",
+            engine_fn=_engine_fn,
+            save_version_fn=lambda data, note: project.save_version(root, pid, data, note),
+            source_file=src,
+            current_version=str(manifest.get("current_version") or "v001"))
+    except ValueError as exc:
+        _bad_request(exc)
+    return {"ok": True, "plan": plan}
+
+
+async def _api_plan_reject(request):
+    root = _workspace_root()
+    body = await request.json()
+    pid = str(body.get("id") or "")
+    try:
+        plan = planner.reject(root, pid, note=str(body.get("note") or ""),
+                              decided_by="user")
+    except ValueError as exc:
+        _bad_request(exc)
+    return {"ok": True, "plan": plan}
 
 
 async def _api_panel(request):
@@ -280,6 +421,10 @@ def setup(ctx: Any) -> None:
     ctx.register_api("GET", "api/project-detail", _api_project_detail)
     ctx.register_api("POST", "api/project-op", _api_project_op)
     ctx.register_api("POST", "api/project-export", _api_project_export)
+    ctx.register_api("POST", "api/plan", _api_plan_create)
+    ctx.register_api("GET", "api/plan", _api_plan_get)
+    ctx.register_api("POST", "api/plan/approve", _api_plan_approve)
+    ctx.register_api("POST", "api/plan/reject", _api_plan_reject)
     ctx.register_api("GET", "api/panel", _api_panel)
     ctx.register_panel({
         "id": "overview",

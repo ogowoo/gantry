@@ -110,7 +110,12 @@ def _history_path(project_dir: Path) -> Path:
     return project_dir / "operations" / "history.json"
 
 
-def _append_history(project_dir: Path, record: dict) -> None:
+def _upsert_history(project_dir: Path, record: dict) -> None:
+    """按 op_id 定位更新同一条记录（状态流转写回），不存在则追加。
+
+    Phase 2 起改为单记录（此前每操作追加 pending+final 两条——DSH 复查瑕疵 2）。
+    旧格式数据仍是合法列表，读取端无需迁移。
+    """
     with _LOCK:
         path = _history_path(project_dir)
         try:
@@ -119,7 +124,13 @@ def _append_history(project_dir: Path, record: dict) -> None:
             history = []
         if not isinstance(history, list):
             history = []
-        history.append(record)
+        oid = record.get("op_id")
+        for i, item in enumerate(history):
+            if isinstance(item, dict) and item.get("op_id") == oid:
+                history[i] = dict(record)
+                break
+        else:
+            history.append(dict(record))
         path.write_text(json.dumps(history, ensure_ascii=False, indent=1),
                         encoding="utf-8")
 
@@ -155,9 +166,10 @@ def execute(project_root: Path, project_id: str, op: str, parameters: dict | Non
         "result": None,
         "error": None,
     }
-    _append_history(project_dir, {**record, "status": "pending"})
+    _upsert_history(project_dir, {**record, "status": "pending"})
     try:
         record["status"] = "running"
+        _upsert_history(project_dir, dict(record))
         img = read_image(source_file)
         out_img = engine_fn(img, params)
         ok, buf = _encode_png(out_img)
@@ -172,7 +184,7 @@ def execute(project_root: Path, project_id: str, op: str, parameters: dict | Non
                        "error": str(exc)[:500]})
         raise
     finally:
-        _append_history(project_dir, dict(record))
+        _upsert_history(project_dir, dict(record))
 
 
 def _read_history_count(project_dir: Path) -> int:
