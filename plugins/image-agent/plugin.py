@@ -42,6 +42,7 @@ ops = _load_sibling("ops_protocol")
 edit_plan = _load_sibling("edit_plan")
 planner = _load_sibling("planner")
 vision = _load_sibling("vision")
+segment = _load_sibling("segment")
 
 _ENGINE_FNS = {}
 
@@ -375,6 +376,170 @@ async def _api_plan_reject(request):
     return {"ok": True, "plan": plan}
 
 
+# ── Phase 3：分割 + Mask 编辑（AI 选取主体 → 手修 → 应用到原图） ──
+
+def _mask_path(root: Path, pid: str) -> Path:
+    return project._project_dir(root, pid) / "masks" / "current.png"
+
+
+def _load_mask_or_400(root: Path, pid: str, shape) -> "object":
+    import numpy as np
+    from image_engine.io import read_image
+    from image_engine.mask import ensure_mask
+    mp = _mask_path(root, pid)
+    if not mp.is_file():
+        raise HTTPException(400, "当前项目没有选区（先用 AI 选取主体或手动创建）")
+    m = read_image(mp)
+    if m.ndim == 3:
+        m = m[:, :, 0]
+    try:
+        return ensure_mask(m, shape)
+    except ValueError as exc:
+        _bad_request(exc)
+
+
+async def _api_segment(request):
+    """AI 选取主体：bbox/element/中心矩形 → GrabCut → masks/current.png。"""
+    root = _workspace_root()
+    body = await request.json()
+    pid = str(body.get("id") or "")
+    try:
+        src = project.source_path(root, pid)
+        manifest = project.load(root, pid)
+        from image_engine.io import read_image, write_image
+        img = read_image(src)
+        h, w = img.shape[:2]
+        bbox = body.get("bbox")
+        if bbox is None and body.get("element_id"):
+            plan = edit_plan.load_plan(project._project_dir(root, pid))
+            analysis = (plan or {}).get("analysis") or {}
+            for el in analysis.get("elements") or []:
+                if el.get("id") == str(body["element_id"]):
+                    bbox = el.get("bbox")
+                    break
+            if bbox is None:
+                raise ValueError(f"计划分析里没有元素 {body['element_id']!r}")
+        if bbox is not None:
+            if not (isinstance(bbox, (list, tuple)) and len(bbox) == 4):
+                raise ValueError("bbox 必须是 [x, y, width, height]")
+            bbox = [int(v) for v in bbox]
+        provider = str(body.get("provider") or "grabcut")
+        iterations = int(body.get("iter") or 3)
+        mask = segment.segment(img, bbox, iterations, provider)
+        mp = _mask_path(root, pid)
+        mp.parent.mkdir(parents=True, exist_ok=True)
+        write_image(mp, mask)
+        import numpy as np
+        fg = float((mask > 0).mean())
+    except ValueError as exc:
+        _bad_request(exc)
+    return {"ok": True, "mask": {"width": w, "height": h,
+                                 "fg_ratio": round(fg, 4),
+                                 "provider": provider,
+                                 "bbox": bbox, "source_version":
+                                 str(manifest.get("current_version") or "v001")}}
+
+
+async def _api_mask_get(request):
+    root = _workspace_root()
+    pid = str(request.query_params.get("id") or "")
+    mp = _mask_path(root, pid)
+    if not mp.is_file():
+        raise HTTPException(404, "没有选区")
+    return Response(content=mp.read_bytes(), media_type="image/png")
+
+
+async def _api_mask_save(request):
+    """保存手改后的 mask（画布画笔产物）：尺寸必须等于源图。"""
+    import base64 as _b64
+    root = _workspace_root()
+    body = await request.json()
+    pid = str(body.get("id") or "")
+    data_b64 = str(body.get("data_b64") or "")
+    if not data_b64:
+        raise HTTPException(400, "需要 mask 图像（字段 data_b64）")
+    try:
+        data = _b64.b64decode(data_b64, validate=True)
+    except Exception:
+        raise HTTPException(400, "data_b64 不是合法 base64")
+    try:
+        import cv2
+        import numpy as np
+        from image_engine.io import read_image, write_image
+        from image_engine.mask import ensure_mask
+        src = project.source_path(root, pid)
+        ref = read_image(src)
+        m = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
+        if m is None:
+            raise ValueError("无法解码 mask 图像")
+        if m.ndim == 3:
+            m = m[:, :, 0]
+        m = ensure_mask(m, ref.shape[:2])
+        mp = _mask_path(root, pid)
+        mp.parent.mkdir(parents=True, exist_ok=True)
+        write_image(mp, m)
+        fg = float((m > 0).mean())
+    except ValueError as exc:
+        _bad_request(exc)
+    return {"ok": True, "mask": {"width": m.shape[1], "height": m.shape[0],
+                                 "fg_ratio": round(fg, 4)}}
+
+
+async def _api_mask_apply(request):
+    """把当前 mask 应用到原图：fill / outline / remove_bg → 落新版本。"""
+    root = _workspace_root()
+    body = await request.json()
+    pid = str(body.get("id") or "")
+    action = str(body.get("action") or "")
+    if action not in ("fill", "outline", "remove_bg"):
+        raise HTTPException(400, "action 必须是 fill / outline / remove_bg")
+    try:
+        import cv2
+        from image_engine.io import read_image
+        from image_engine import ops as engine_ops
+        src = project.source_path(root, pid)
+        manifest = project.load(root, pid)
+        img = read_image(src)
+        mask = _load_mask_or_400(root, pid, img.shape[:2])
+        color = body.get("color") or [255, 0, 0]
+        if action == "fill":
+            out = engine_ops.fill_mask(img, mask, color)
+        elif action == "outline":
+            out = engine_ops.outline_mask(img, mask, color,
+                                          int(body.get("width") or 2))
+        else:
+            keep = mask
+            if img.ndim == 3 and img.shape[2] == 4:
+                out = img.copy()
+            elif img.ndim == 3:
+                out = cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
+            else:
+                out = cv2.cvtColor(img, cv2.COLOR_GRAY2BGRA)
+            out[:, :, 3] = keep
+        ok, buf = cv2.imencode(".png", out)
+        if not ok:
+            raise ValueError("结果编码失败")
+        saved = project.save_version(root, pid, buf.tobytes(),
+                                     f"mask_{action}")
+    except ValueError as exc:
+        _bad_request(exc)
+    # 操作历史记录（与 ops_protocol 同一格式，op=mask_<action>）
+    try:
+        ops._upsert_history(project._project_dir(root, pid), {
+            "op_id": f"{pid}-mask_{action}-{int(__import__('time').time())}",
+            "op": f"mask_{action}", "input_version": str(manifest.get("current_version") or "v001"),
+            "parameters": {"action": action, "color": color,
+                           "width": body.get("width")},
+            "provider": "opencv", "mode": "local", "deterministic": True,
+            "status": "completed",
+            "started_at": __import__("time").time(),
+            "finished_at": __import__("time").time(),
+            "result": saved, "error": None})
+    except Exception:
+        pass
+    return {"ok": True, "operation": {"result": saved, "action": action}}
+
+
 async def _api_panel(request):
     root = _workspace_root()
     projects = project.list_projects(root)
@@ -425,6 +590,10 @@ def setup(ctx: Any) -> None:
     ctx.register_api("GET", "api/plan", _api_plan_get)
     ctx.register_api("POST", "api/plan/approve", _api_plan_approve)
     ctx.register_api("POST", "api/plan/reject", _api_plan_reject)
+    ctx.register_api("POST", "api/segment", _api_segment)
+    ctx.register_api("GET", "api/mask", _api_mask_get)
+    ctx.register_api("POST", "api/mask", _api_mask_save)
+    ctx.register_api("POST", "api/mask/apply", _api_mask_apply)
     ctx.register_api("GET", "api/panel", _api_panel)
     ctx.register_panel({
         "id": "overview",

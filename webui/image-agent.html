@@ -87,6 +87,29 @@ label{font-size:.8rem;color:var(--muted);display:block;margin-top:.4rem}
       <button class="btn ghost" id="modeOver" data-i="overlay">叠加滑块</button>
       <button class="btn ghost" id="showDiff" data-i="diff">差异图</button>
     </div>
+    <div class="toolbar" id="maskBar">
+      <button class="btn ghost" id="maskToggle" data-i="maskshow">显示选区</button>
+      <button class="btn ghost" id="aiSegment" data-i="aisel">AI 选取主体</button>
+      <button class="btn ghost" id="brushAdd" data-i="brushadd">＋增选</button>
+      <button class="btn ghost" id="brushErase" data-i="brusherase">－删选</button>
+      <label style="display:flex;align-items:center;gap:.3rem;margin:0">
+        <span data-i="brushsize">笔刷</span>
+        <input type="range" id="brushSize" min="4" max="80" value="24" style="width:80px">
+      </label>
+      <button class="btn ghost" id="maskUndo" title="Ctrl+Z">↩</button>
+      <button class="btn ghost" id="maskRedo" title="Ctrl+Y">↪</button>
+      <button class="btn ghost" id="maskInvert" data-i="maskinvert">反选</button>
+      <button class="btn ghost" id="maskClear" data-i="maskclear">清除</button>
+    </div>
+    <div class="toolbar">
+      <label style="display:flex;align-items:center;gap:.3rem;margin:0">
+        <span data-i="applycolor">颜色</span>
+        <input type="color" id="applyColor" value="#ff3030" style="width:40px;padding:0">
+      </label>
+      <button class="btn" id="applyFill" data-i="applyfill">填充选区</button>
+      <button class="btn" id="applyOutline" data-i="applyoutline">描边</button>
+      <button class="btn" id="applyBg" data-i="applybg">按选区去背景</button>
+    </div>
   </div>
   <div class="col r">
     <h2 data-i="ai">AI 编辑（Phase 2）</h2>
