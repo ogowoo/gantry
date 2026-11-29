@@ -62,10 +62,20 @@ def _project_dir(root: Path, project_id: str) -> Path:
 
 
 def create(root: Path, name: str, filename: str, data: bytes) -> dict:
-    """创建项目：落 source 原图（立即只读）+ manifest。返回项目摘要。"""
+    """创建项目：落 source 原图（立即只读）+ manifest。返回项目摘要。
+
+    v001 = 源图转码后的**真 PNG**（源文件可能是 jpg/webp——版本库统一 PNG，
+    扩展名与内容一致；source 原文件保持原始字节不动）。
+    """
     root = Path(root).resolve()
     if not data:
         raise ValueError("上传的图片是空文件")
+    # 解码前置校验（替代调用方各自 cv2 直调）：损坏/伪装格式在建项目前就拒绝
+    import cv2
+    import numpy as np
+    decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
+    if decoded is None:
+        raise ValueError("无法解码上传的图片（格式损坏或不受支持）")
     safe_name = Path(str(filename or "image.png")).name or "image.png"
     project_id = "p" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     d = _project_dir(root, project_id)
@@ -79,8 +89,11 @@ def create(root: Path, name: str, filename: str, data: bytes) -> dict:
     os.chmod(src_path, stat.S_IREAD)
     for sub in ("masks", "operations", "versions", "exports"):
         (d / sub).mkdir(parents=True)
-    # v001 = 源图快照：版本库从 v001 起每个版本号都有真实文件（可导出/可对比）
-    (d / "versions" / "v001.png").write_bytes(data)
+    # v001 真 PNG：经引擎转码（扩展名与内容一致，导出/对比/读取语义统一）
+    ok, png_buf = cv2.imencode(".png", decoded)
+    if not ok:
+        raise ValueError("源图转码 PNG 失败")
+    (d / "versions" / "v001.png").write_bytes(png_buf.tobytes())
     _write_json(d / "operations" / "edit_plan.json", {"status": "empty", "operations": []})
     _write_json(d / "operations" / "history.json", [])
     manifest = {
@@ -89,6 +102,7 @@ def create(root: Path, name: str, filename: str, data: bytes) -> dict:
         "created": _now(),
         "source_name": safe_name,
         "source_sha256": hashlib.sha256(data).hexdigest(),
+        "source_format": src_path.suffix.lower().lstrip(".") or "png",
         "current_version": "v001",
         "versions": 1,
     }

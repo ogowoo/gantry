@@ -148,7 +148,10 @@ class OpsProtocolTests(unittest.TestCase):
         det = ia_project.load(self.root, self.pid)
         self.assertEqual(det["current_version"], "v002")
         hist = det["operations"]
-        self.assertEqual([h["status"] for h in hist], ["pending", "completed"])
+        # Phase 2 起单记录（op_id 定位更新）：一个操作一条记录，终态 completed
+        self.assertEqual(len(hist), 1)
+        self.assertEqual(hist[0]["status"], "completed")
+        self.assertEqual(hist[0]["op"], "crop")
 
     def test_execute_failure_records_and_preserves(self):
         def boom(img, p):
@@ -157,9 +160,10 @@ class OpsProtocolTests(unittest.TestCase):
             self._run("crop", {"x": 0, "y": 0, "width": 10, "height": 10}, boom)
         det = ia_project.load(self.root, self.pid)
         self.assertEqual(det["current_version"], "v001", "失败不得产生新版本")
-        self.assertEqual([h["status"] for h in det["operations"]],
-                         ["pending", "failed"])
-        self.assertIn("测试失败", det["operations"][-1]["error"])
+        # 单记录：终态 failed + 错误信息
+        self.assertEqual(len(det["operations"]), 1)
+        self.assertEqual(det["operations"][0]["status"], "failed")
+        self.assertIn("测试失败", det["operations"][0]["error"])
 
     def test_deterministic_through_protocol(self):
         def fn(img, p):

@@ -89,6 +89,22 @@ label{font-size:.8rem;color:var(--muted);display:block;margin-top:.4rem}
     </div>
   </div>
   <div class="col r">
+    <h2 data-i="ai">AI 编辑（Phase 2）</h2>
+    <div id="aiSec">
+      <label data-i="aitask">用自然语言描述修改要求</label>
+      <input id="aiTask" data-i-ph="aitaskph" placeholder="例如：裁出中间标志，放大到 200 宽，去掉白底">
+      <button class="btn" id="aiPlanBtn" data-i="aiplan">分析并生成计划</button>
+      <div id="aiPlanBox" style="display:none;margin-top:.6rem">
+        <div class="item"><div class="t"><span data-i="aistatus">计划状态</span>：
+          <span id="aiPlanStatus" class="badge"></span></div>
+          <div class="m" id="aiPlanMeta"></div></div>
+        <ol class="hist" id="aiStepList"></ol>
+        <div class="row2" style="margin-top:.5rem">
+          <button class="btn" id="aiApprove" data-i="aiapprove">批准执行</button>
+          <button class="btn ghost" id="aiReject" data-i="aireject">拒绝</button>
+        </div>
+      </div>
+    </div>
     <h2 data-i="ops">操作（当前版本上执行）</h2>
     <label data-i="op">操作</label>
     <select id="opSel">
