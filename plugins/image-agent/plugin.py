@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import re
 import sys
@@ -628,8 +629,57 @@ async def _api_ai_providers(request):
             "segment": segment.providers()}
 
 
+# ── Phase 5+：批量后台任务（大量项目不阻塞请求） ──
+_BATCH_TASKS: dict[str, dict] = {}
+_BATCH_MAX = 50
+
+
+def _batch_gc() -> None:
+    if len(_BATCH_TASKS) > _BATCH_MAX:
+        for k in sorted(_BATCH_TASKS,
+                        key=lambda t: _BATCH_TASKS[t].get("started", 0))[:-_BATCH_MAX]:
+            _BATCH_TASKS.pop(k, None)
+
+
+async def _run_batch(task_id: str, root: Path, ids: list, op: str, params: dict) -> None:
+    task = _BATCH_TASKS[task_id]
+    try:
+        for pid in ids:
+            try:
+                src = project.source_path(root, str(pid))
+                manifest = project.load(root, str(pid))
+                pdir = project._project_dir(root, str(pid))
+                rec = ops.execute(
+                    root, str(pid), op, params, _engine_fn(op),
+                    lambda data, note, _p=str(pid): project.save_version(root, _p, data, note),
+                    source_file=src,
+                    input_version=str(manifest.get("current_version") or "v001"),
+                    project_dir=pdir)
+                task["results"].append({"id": pid, "ok": True,
+                                        "version": rec["result"]["version"]})
+            except Exception as exc:               # 单项失败不影响其它项
+                task["results"].append({"id": pid, "ok": False,
+                                        "error": str(exc)[:200]})
+            task["done"] = len(task["results"])
+            await asyncio.sleep(0)                 # 让出事件循环（大图处理不卡 WebUI）
+    except Exception as exc:                       # 兜底：任务级异常也要落终态
+        task["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    finally:
+        task["status"] = "done"
+        task["finished"] = _now_ts()
+
+
+def _now_ts() -> float:
+    import time as _t
+    return _t.time()
+
+
 async def _api_batch(request):
-    """批量处理（Phase 5）：多个项目执行同一定确定性操作，逐项独立成败。"""
+    """批量处理：默认同步（≤20 项）；background=true 时后台执行（≤200 项）。
+
+    后台模式立即返回 task_id，用 GET api/batch-status 查询进度——
+    大批量不再阻塞 HTTP 请求（Phase 5 遗留项）。
+    """
     root = _workspace_root()
     body = await request.json()
     ids = body.get("ids") or []
@@ -637,8 +687,18 @@ async def _api_batch(request):
     params = body.get("params") or {}
     if not isinstance(ids, list) or not ids:
         raise HTTPException(400, "ids 必须是非空数组")
-    if len(ids) > 20:
-        raise HTTPException(400, "一次最多 20 个项目")
+    background = bool(body.get("background"))
+    limit = 200 if background else 20
+    if len(ids) > limit:
+        raise HTTPException(400, f"{'后台' if background else '同步'}批量一次最多 {limit} 个项目")
+    if background:
+        import uuid as _uuid
+        task_id = "batch-" + _uuid.uuid4().hex[:10]
+        _BATCH_TASKS[task_id] = {"status": "running", "total": len(ids), "done": 0,
+                                 "results": [], "started": _now_ts(), "op": op}
+        _batch_gc()
+        asyncio.create_task(_run_batch(task_id, root, [str(i) for i in ids], op, params))
+        return {"ok": True, "task_id": task_id, "total": len(ids), "background": True}
     results = []
     for pid in ids:
         try:
@@ -659,6 +719,15 @@ async def _api_batch(request):
     ok_n = sum(1 for r in results if r["ok"])
     return {"ok": ok_n == len(results), "succeeded": ok_n,
             "failed": len(results) - ok_n, "results": results}
+
+
+async def _api_batch_status(request):
+    task_id = str(request.query_params.get("task_id") or "")
+    task = _BATCH_TASKS.get(task_id)
+    if not task:
+        raise HTTPException(404, f"批量任务不存在或已清理: {task_id}")
+    return {"ok": True, "task_id": task_id, **{k: task[k] for k in
+            ("status", "total", "done", "results", "op")}}
 
 
 async def _api_export_batch(request):
@@ -736,6 +805,7 @@ def setup(ctx: Any) -> None:
     ctx.register_api("POST", "api/ai-edit", _api_ai_edit)
     ctx.register_api("GET", "api/ai-providers", _api_ai_providers)
     ctx.register_api("POST", "api/batch", _api_batch)
+    ctx.register_api("GET", "api/batch-status", _api_batch_status)
     ctx.register_api("POST", "api/export-batch", _api_export_batch)
     ctx.register_api("GET", "api/panel", _api_panel)
     ctx.register_panel({

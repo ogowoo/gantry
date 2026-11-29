@@ -89,6 +89,10 @@ label{font-size:.8rem;color:var(--muted);display:block;margin-top:.4rem}
     </div>
     <div class="toolbar" id="maskBar">
       <button class="btn ghost" id="maskToggle" data-i="maskshow">显示选区</button>
+      <select id="segProvider" style="width:auto">
+        <option value="grabcut">GrabCut（快）</option>
+        <option value="sam2">SAM 2（准）</option>
+      </select>
       <button class="btn ghost" id="aiSegment" data-i="aisel">AI 选取主体</button>
       <button class="btn ghost" id="brushAdd" data-i="brushadd">＋增选</button>
       <button class="btn ghost" id="brushErase" data-i="brusherase">－删选</button>

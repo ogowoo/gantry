@@ -23,13 +23,16 @@ class AiEditError(RuntimeError):
 
 def providers() -> list[dict[str, Any]]:
     key = _env_key("OPENAI_API_KEY")
+    dkey = _env_key("DASHSCOPE_API_KEY")
     out = []
     out.append({"name": "openai", "available": bool(key),
                 "model": "gpt-image-1", "deterministic": False,
                 "note": "OpenAI 兼容 /images/edits（gpt-image-1 局部重绘）"
                         + ("" if key else "；未配置 OPENAI_API_KEY")})
-    out.append({"name": "dashscope", "available": False, "deterministic": False,
-                "note": "通义万相局部重绘（异步任务）暂未实装；请用 openai 兼容端点"})
+    out.append({"name": "dashscope", "available": bool(dkey),
+                "model": "wanx2.1-imageedit", "deterministic": False,
+                "note": "通义万相局部重绘（异步任务，inpainting）"
+                        + ("" if dkey else "；未配置 DASHSCOPE_API_KEY")})
     return out
 
 
@@ -87,6 +90,76 @@ async def _openai_edit(image_png: bytes, mask_png: bytes, prompt: str, *,
     raise AiEditError("云端编辑结果既没有 b64_json 也没有 url")
 
 
+_DS_CREATE = "https://dashscope.aliyuncs.com/api/v1/services/aigc/image2image/image-synthesis"
+_DS_TASK = "https://dashscope.aliyuncs.com/api/v1/tasks/{}"
+
+
+async def _dashscope_edit(image_png: bytes, mask_png: bytes, prompt: str, *,
+                          model: str, api_key: str,
+                          timeout: float = 180.0) -> bytes:
+    """通义万相局部重绘（异步任务：创建 → 轮询 → 下载）。
+
+    图片以 base64 data URI 传递（DashScope 支持）；mask 语义：白色=待重绘区域
+    （与万相 inpainting 约定一致），本地 255=选中的 mask 需反相——注意这与
+    OpenAI（透明=待编辑）不同，转换在本函数内完成。
+    """
+    import asyncio
+    import time
+
+    import cv2
+    import httpx
+    m = cv2.imdecode(np.frombuffer(mask_png, np.uint8), cv2.IMREAD_UNCHANGED)
+    if m is None:
+        raise AiEditError("mask 解码失败")
+    if m.ndim == 3:
+        # OpenAI 语义的 RGBA（透明=待编辑）→ 万相语义（白=待编辑）
+        m = np.where(m[:, :, 3] < 128, 255, 0).astype(np.uint8)
+    ok, ds_mask = cv2.imencode(".png", m)
+    if not ok:
+        raise AiEditError("mask 重编码失败")
+    b64_img = "data:image/png;base64," + base64.b64encode(image_png).decode()
+    b64_mask = "data:image/png;base64," + base64.b64encode(ds_mask.tobytes()).decode()
+    headers = {"Authorization": "Bearer " + api_key,
+               "Content-Type": "application/json", "X-DashScope-Async": "enable"}
+    body = {"model": model,
+            "input": {"function": "inpainting", "prompt": prompt,
+                      "base_image_url": b64_img, "mask_image_url": b64_mask},
+            "parameters": {"n": 1}}
+    try:
+        async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
+            r = await client.post(_DS_CREATE, headers=headers, json=body)
+            if r.status_code >= 400:
+                raise AiEditError(
+                    f"DashScope 创建任务 HTTP {r.status_code}: {r.text[:300]}")
+            task_id = ((r.json().get("output") or {}).get("task_id"))
+            if not task_id:
+                raise AiEditError(f"DashScope 创建任务失败: {r.text[:300]}")
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                await asyncio.sleep(3)
+                t = await client.get(_DS_TASK.format(task_id), headers=headers)
+                if t.status_code >= 400:
+                    raise AiEditError(
+                        f"DashScope 查询任务 HTTP {t.status_code}: {t.text[:300]}")
+                out = t.json().get("output") or {}
+                status = out.get("task_status")
+                if status == "SUCCEEDED":
+                    url = ((out.get("results") or [{}])[0].get("url"))
+                    if not url:
+                        raise AiEditError(f"DashScope 成功但无结果 URL: {str(out)[:200]}")
+                    img_resp = await client.get(url)
+                    img_resp.raise_for_status()
+                    return img_resp.content
+                if status in ("FAILED", "CANCELED"):
+                    raise AiEditError(
+                        f"DashScope 任务 {status}: {str(out.get('message') or out)[:300]}")
+            raise AiEditError(f"DashScope 任务超时（{int(timeout)}s 未完成）")
+    except AiEditError:
+        raise
+    except Exception as exc:
+        raise AiEditError(f"DashScope 调用异常: {type(exc).__name__}: {str(exc)[:200]}")
+
+
 async def ai_edit(image_png: bytes, mask: np.ndarray, prompt: str, *,
                   provider: str = "openai", model: str = "",
                   base_url: str = "", api_key: str = "",
@@ -96,6 +169,7 @@ async def ai_edit(image_png: bytes, mask: np.ndarray, prompt: str, *,
     """云端局部重绘 → {ok, image_png, provider, model, attempts}；失败抛 AiEditError。
 
     edit_fn(image_png, mask_png, prompt, **kw) 可注入（测试 mock，CI 零网络）。
+    provider=openai|dashscope；dashscope 的 mask 语义差异在 _dashscope_edit 内处理。
     """
     prompt = str(prompt or "").strip()
     if not prompt:
@@ -103,24 +177,32 @@ async def ai_edit(image_png: bytes, mask: np.ndarray, prompt: str, *,
     if not image_png:
         raise AiEditError("源图为空")
     provider = str(provider or "openai").strip().lower()
-    if provider == "dashscope":
-        info = next(p for p in providers() if p["name"] == "dashscope")
-        raise AiEditError(info["note"])
-    if provider != "openai":
-        raise AiEditError(f"未知云端编辑 Provider {provider!r}")
+    if provider not in ("openai", "dashscope"):
+        raise AiEditError(f"未知云端编辑 Provider {provider!r}（可用: openai / dashscope）")
     mask_png = mask_to_openai_png(mask)
     ref_png = base64.b64decode(reference_b64) if reference_b64 else None
     if edit_fn is None:
-        key = api_key or _env_key("OPENAI_API_KEY")
-        if not key:
-            raise AiEditError("未配置 OPENAI_API_KEY（或插件 config ai_edit_api_key）")
-        base_url = base_url or "https://api.openai.com/v1"
-        model = model or "gpt-image-1"
+        if provider == "dashscope":
+            key = api_key or _env_key("DASHSCOPE_API_KEY")
+            if not key:
+                raise AiEditError("未配置 DASHSCOPE_API_KEY（或插件 config ai_edit_api_key）")
+            model = model or "wanx2.1-imageedit"
 
-        async def edit_fn(img, msk, prm, **kw):  # noqa: ANN001
-            return await _openai_edit(img, msk, prm, model=kw.get("model") or model,
-                                      base_url=base_url, api_key=key,
-                                      reference_png=kw.get("reference_png"))
+            async def edit_fn(img, msk, prm, **kw):  # noqa: ANN001
+                return await _dashscope_edit(img, msk, prm,
+                                             model=kw.get("model") or model,
+                                             api_key=key)
+        else:
+            key = api_key or _env_key("OPENAI_API_KEY")
+            if not key:
+                raise AiEditError("未配置 OPENAI_API_KEY（或插件 config ai_edit_api_key）")
+            base_url = base_url or "https://api.openai.com/v1"
+            model = model or "gpt-image-1"
+
+            async def edit_fn(img, msk, prm, **kw):  # noqa: ANN001
+                return await _openai_edit(img, msk, prm, model=kw.get("model") or model,
+                                          base_url=base_url, api_key=key,
+                                          reference_png=kw.get("reference_png"))
     last_err: Exception | None = None
     for attempt in range(1, max(1, int(retries) + 1) + 1):
         try:
