@@ -449,11 +449,13 @@ async def web_ui_index():
 async def web_ui_asset(asset: str):
     # 静态资产白名单，禁止路径穿越（app.js 已退役，逻辑全在 js/*.js 里）
     # favicon 与托盘的 G 图标是同一个文件（webui/favicon.ico）
-    if asset in ("boot.js", "i18n.js", "favicon.ico"):      # style.css 已按块拆到 css/*.css
+    # image-agent.html：Image Agent 独立页（Phase 1）——独立页面必须显式放行，
+    # 否则新页面会被 404（Phase 1 复查发现的阻断缺陷，已加回归测试钉住）。
+    if asset in ("boot.js", "i18n.js", "favicon.ico", "image-agent.html"):
         return FileResponse(b.BASE / "webui" / asset, headers={"Cache-Control": "no-cache, must-revalidate"})
-    # ES 模块 / 共享状态 / 拆分后的样式：只允许 <目录>/<名字>.(js|css)，不许 ".."、
-    # 不许子目录再嵌套（main.js 与 css/tokens.css 这类一层路径）
-    if re.fullmatch(r"(?:js|css|img)/[0-9A-Za-z._-]+\.(?:js|css|png|webp|svg)", asset):
+    # ES 模块 / 共享状态 / 拆分后的样式 / vendor 库：只允许 <目录>/<名字>.(js|css|png|webp|svg)，
+    # 不许 ".."、不许子目录再嵌套（main.js 与 css/tokens.css 这类一层路径）
+    if re.fullmatch(r"(?:js|css|img|vendor)/[0-9A-Za-z._-]+\.(?:js|css|png|webp|svg)", asset):
         return FileResponse(b.BASE / "webui" / asset, headers={"Cache-Control": "no-cache, must-revalidate"})
     raise HTTPException(404, "Not Found")
 

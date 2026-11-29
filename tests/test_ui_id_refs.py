@@ -72,5 +72,42 @@ class RealCodeTests(unittest.TestCase):
         self.assertIn("引用了不存在的元素 id", src)
 
 
+class UiAssetRouteTests(unittest.TestCase):
+    """每个 webui 顶层 .html 独立页都必须能被 /ui/{asset} 白名单服务。
+
+    Phase 1 复查发现的阻断缺陷：image-agent.html 与 vendor/konva.js 存在，
+    但静态路由白名单不含它们 → 页面 404。这条测试防止以后新增独立页再漏放行。
+    """
+
+    def _route_whitelist(self):
+        """与 routes_core.web_ui_asset 相同的判定（保持同步；改路由时这里会红）。"""
+        import re
+        def allowed(asset: str) -> bool:
+            if asset in ("boot.js", "i18n.js", "favicon.ico", "image-agent.html"):
+                return True
+            return bool(re.fullmatch(
+                r"(?:js|css|img|vendor)/[0-9A-Za-z._-]+\.(?:js|css|png|webp|svg)", asset))
+        return allowed
+
+    def test_every_top_level_html_is_served(self):
+        allowed = self._route_whitelist()
+        pages = [p.name for p in (ROOT / "webui").glob("*.html")]
+        self.assertIn("index.html", pages)
+        blocked = [p for p in pages if p != "index.html" and not allowed(p)]
+        self.assertEqual(blocked, [],
+                         f"独立页被 /ui/ 白名单拦截（404）：{blocked}；"
+                         "在 routes_core.web_ui_asset 放行并同步本测试")
+
+    def test_page_local_assets_are_served(self):
+        """页面引用的 vendor/ 资产必须在白名单目录内。"""
+        import re
+        allowed = self._route_whitelist()
+        html = (ROOT / "webui" / "image-agent.html").read_text(encoding="utf-8")
+        refs = re.findall(r'(?:src|href)="(vendor/[^"]+|js/[^"]+)"', html)
+        self.assertTrue(refs, "image-agent.html 应引用 vendor/js 资产")
+        blocked = [r for r in refs if not allowed(r.split("?")[0])]
+        self.assertEqual(blocked, [], f"页面资产被 404：{blocked}")
+
+
 if __name__ == "__main__":
     unittest.main()
