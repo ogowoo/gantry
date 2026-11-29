@@ -52,7 +52,9 @@
 ```json
 {"ids": ["p...", "p..."], "op": "resize", "params": {"width": 800}}
 ```
-逐项独立成败（单项失败不影响其它项），返回每项结果。一次最多 20 个项目。
+逐项独立成败（单项失败不影响其它项），返回每项结果。同步一次最多 20 个；
+大批量用 `"background": true`（≤200 项，立即返回 task_id，
+用 `GET api/batch-status?task_id=` 查进度）。
 
 批量导出：`POST api/export-batch` `{"id":"p...","versions":["v001","v002"],"fmt":"webp"}`。
 
@@ -60,8 +62,8 @@
 
 - **本地分割**：GrabCut（OpenCV 内置，毫秒级，确定性）。主体与背景颜色接近时
   效果有限——用画笔手修即可。
-- **SAM 2**：预留接口未实装（需额外安装与模型下载，经确认后启用）。
-- **云端重绘**：OpenAI 兼容 `/images/edits`；dashscope 局部重绘预留未实装。
+- **SAM 2**：已实装（tiny，CPU 实测 ~1.2s/图、IoU 0.999）——「AI 选取主体」旁的下拉框切换 GrabCut（快）/ SAM 2（准）。
+- **云端重绘**：OpenAI 兼容 `/images/edits`（OPENAI_API_KEY）或通义万相局部重绘（DASHSCOPE_API_KEY，wanx2.1-imageedit inpainting）。
 
 ## 8. 常见问题
 

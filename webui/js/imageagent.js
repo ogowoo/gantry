@@ -501,7 +501,8 @@ $("aiSegment").onclick = async () => {
   iaToast(tr("maskseg"));
   try {
     const body = { id: iaState.current };
-    // 若当前计划分析里有可编辑元素，联动其 bbox（AI 选取主体）
+    const sp = $("segProvider");
+    if (sp && sp.value) body.provider = sp.value;   // grabcut（快）/ sam2（准）
     const r = await iaApi("segment", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),

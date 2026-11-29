@@ -54,11 +54,17 @@ class AiEditProviderTests(unittest.TestCase):
     def test_providers_and_dashscope_actionable(self):
         ps = {p["name"]: p for p in ai_edit.providers()}
         self.assertIn("openai", ps)
-        self.assertFalse(ps["dashscope"]["available"])
+        self.assertIn("dashscope", ps)
+        # dashscope 已实装（inpainting 异步任务）：无 key 时给可行动的缺 key 提示
         with self.assertRaises(ai_edit.AiEditError) as cm:
             asyncio.run(ai_edit.ai_edit(b"x", np.zeros((4, 4), np.uint8), "p",
-                                        provider="dashscope"))
-        self.assertIn("openai", str(cm.exception), "dashscope 占位要指向可用方案")
+                                        provider="dashscope", api_key=""))
+        self.assertIn("DASHSCOPE_API_KEY", str(cm.exception))
+        # 未知 provider 仍可行动
+        with self.assertRaises(ai_edit.AiEditError) as cm2:
+            asyncio.run(ai_edit.ai_edit(b"x", np.zeros((4, 4), np.uint8), "p",
+                                        provider="magic"))
+        self.assertIn("openai", str(cm2.exception))
 
     def test_retry_on_network_error(self):
         calls = []
