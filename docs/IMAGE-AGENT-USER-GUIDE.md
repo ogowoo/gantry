@@ -63,7 +63,7 @@
 - **本地分割**：GrabCut（OpenCV 内置，毫秒级，确定性）。主体与背景颜色接近时
   效果有限——用画笔手修即可。
 - **SAM 2**：已实装（tiny，CPU 实测 ~1.2s/图、IoU 0.999）——「AI 选取主体」旁的下拉框切换 GrabCut（快）/ SAM 2（准）。
-- **云端重绘**：OpenAI 兼容 `/images/edits`（OPENAI_API_KEY）或通义万相局部重绘（DASHSCOPE_API_KEY，wanx2.1-imageedit inpainting）。
+- **云端重绘**：OpenAI 兼容 `/images/edits`（OPENAI_API_KEY）或通义万相局部重绘（DASHSCOPE_API_KEY，wanx2.1-imageedit；图片边长需 512~4096，已实测连通）。
 
 ## 8. 常见问题
 

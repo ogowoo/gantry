@@ -31,7 +31,7 @@ def providers() -> list[dict[str, Any]]:
                         + ("" if key else "；未配置 OPENAI_API_KEY")})
     out.append({"name": "dashscope", "available": bool(dkey),
                 "model": "wanx2.1-imageedit", "deterministic": False,
-                "note": "通义万相局部重绘（异步任务，inpainting）"
+                "note": "通义万相局部重绘（异步任务 description_edit_with_mask；边长需 512~4096，已实测连通）"
                         + ("" if dkey else "；未配置 DASHSCOPE_API_KEY")})
     return out
 
@@ -108,6 +108,16 @@ async def _dashscope_edit(image_png: bytes, mask_png: bytes, prompt: str, *,
 
     import cv2
     import httpx
+    # 万相 imageedit 的硬约束（真实 API 报错确认）：边长 512~4096。
+    # 提前本地预检给可行动错误，比云端任务 FAILED 再回报省一次往返。
+    src = cv2.imdecode(np.frombuffer(image_png, np.uint8), cv2.IMREAD_UNCHANGED)
+    if src is None:
+        raise AiEditError("源图解码失败")
+    sh, sw = src.shape[:2]
+    if not (512 <= sh <= 4096 and 512 <= sw <= 4096):
+        raise AiEditError(
+            f"DashScope 局部重绘要求图片宽高均在 512~4096 像素（当前 {sw}x{sh}）；"
+            "请先用 resize 放大到 512 以上")
     m = cv2.imdecode(np.frombuffer(mask_png, np.uint8), cv2.IMREAD_UNCHANGED)
     if m is None:
         raise AiEditError("mask 解码失败")
@@ -121,8 +131,11 @@ async def _dashscope_edit(image_png: bytes, mask_png: bytes, prompt: str, *,
     b64_mask = "data:image/png;base64," + base64.b64encode(ds_mask.tobytes()).decode()
     headers = {"Authorization": "Bearer " + api_key,
                "Content-Type": "application/json", "X-DashScope-Async": "enable"}
+    # 万相 wanx2.1-imageedit 的带 mask 局部重绘 function 是
+    # description_edit_with_mask（真实 API 报错确认：inpainting 不是合法值，
+    # 合法值含 description_edit_with_mask / expand 等）。
     body = {"model": model,
-            "input": {"function": "inpainting", "prompt": prompt,
+            "input": {"function": "description_edit_with_mask", "prompt": prompt,
                       "base_image_url": b64_img, "mask_image_url": b64_mask},
             "parameters": {"n": 1}}
     try:
