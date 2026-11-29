@@ -186,8 +186,8 @@ def export(root: Path, project_id: str, version: str, fmt: str = "png") -> dict:
 
     d = _project_dir(root, project_id)
     fmt = str(fmt or "png").lower().lstrip(".")
-    if fmt not in ("png", "jpg"):
-        raise ValueError(f"导出格式只支持 png / jpg（收到 {fmt!r}）")
+    if fmt not in ("png", "jpg", "webp"):
+        raise ValueError(f"导出格式只支持 png / jpg / webp（收到 {fmt!r}）")
     src = version_path(root, project_id, version)
     img = read_image(src)
     out = d / "exports" / f"final_{version}.{fmt}"

@@ -26,6 +26,8 @@ const IA_I18N = {
     "maskseg": "正在选取主体…", "masksegok": "已生成选区（可用画笔修正）",
     "masknone": "没有选区（先 AI 选取或用画笔画）", "maskapplied": "已应用，保存 {v}",
     "maskundo": "撤销", "maskredo": "重做",
+    "aieditph": "AI 重绘选区，如：换成蓝天白云", "aieditrun": "AI 重绘选区",
+    "aiediting": "云端重绘中（可能较慢）…", "aieditok": "已生成 {v}（云端 {p}）",
   },
   tw: {
     "phase": "Phase 1 · 本地引擎", "back": "返回控制台", "projects": "圖像專案",
@@ -51,6 +53,8 @@ const IA_I18N = {
     "applyfill": "填充選區", "applyoutline": "描邊", "applybg": "按選區去背景",
     "maskseg": "正在選取主體…", "masksegok": "已生成選區（可用畫筆修正）",
     "masknone": "沒有選區（先 AI 選取或用畫筆畫）", "maskapplied": "已應用，儲存 {v}",
+    "aieditph": "AI 重繪選區，如：換成藍天白雲", "aieditrun": "AI 重繪選區",
+    "aiediting": "雲端重繪中（可能較慢）…", "aieditok": "已生成 {v}（雲端 {p}）",
   },
   en: {
     "phase": "Phase 1 · local engine", "back": "Back to console", "projects": "Projects",
@@ -80,6 +84,8 @@ const IA_I18N = {
     "maskseg": "Selecting subject…", "masksegok": "Selection ready (refine with brush)",
     "masknone": "No selection (AI select or paint first)",
     "maskapplied": "Applied, saved {v}",
+    "aieditph": "AI repaint selection, e.g. blue sky", "aieditrun": "AI repaint selection",
+    "aiediting": "Cloud repainting (may be slow)…", "aieditok": "Generated {v} (cloud {p})",
   },
 };
 let LANG = "zh";
@@ -567,6 +573,27 @@ async function _applyMask(action, extra) {
 $("applyFill").onclick = () => _applyMask("fill");
 $("applyOutline").onclick = () => _applyMask("outline", { width: 3 });
 $("applyBg").onclick = () => _applyMask("remove_bg");
+
+/* ── Phase 4：云端 AI 重绘（当前选区） ── */
+$("aiEditRun").onclick = async () => {
+  if (!iaState.current) { iaToast(tr("need_select"), true); return; }
+  const prompt = ($("aiEditPrompt").value || "").trim();
+  if (!prompt) { iaToast(tr("aieditph"), true); return; }
+  if (!iaState.maskCanvas) { iaToast(tr("masknone"), true); return; }
+  iaToast(tr("aiediting"));
+  try {
+    await saveMask();
+    const r = await iaApi("ai-edit", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: iaState.current, prompt }),
+    });
+    iaState.viewVersion = null;
+    iaToast(tr("aieditok", { v: r.operation.result.version, p: r.operation.provider }));
+    iaState.detail = (await iaApi("project-detail?id=" + encodeURIComponent(iaState.current))).project;
+    renderDetail();
+    await draw();
+  } catch (e) { iaToast(tr("failed") + ": " + (e.detail || e.message), true); }
+};
 
 $("back").onclick = () => { location.href = "/ui/"; };
 

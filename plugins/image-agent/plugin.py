@@ -43,6 +43,7 @@ edit_plan = _load_sibling("edit_plan")
 planner = _load_sibling("planner")
 vision = _load_sibling("vision")
 segment = _load_sibling("segment")
+ai_edit = _load_sibling("ai_edit")
 
 _ENGINE_FNS = {}
 
@@ -540,6 +541,144 @@ async def _api_mask_apply(request):
     return {"ok": True, "operation": {"result": saved, "action": action}}
 
 
+async def _api_ai_edit(request):
+    """云端生成式局部重绘（Phase 4）：当前 mask 区域按 prompt 重绘。
+
+    「保留其他区域」由**本地合成**确定性保证：云端输出 resize 回源尺寸后，
+    mask 外像素用原图覆盖——不依赖云端模型的自觉性。
+    结果落新版本（meta 记 ai_generated/provider/prompt，deterministic=false）；
+    失败返回 502 + provider 错误，不破坏项目。
+    """
+    import time as _time
+    root = _workspace_root()
+    body = await request.json()
+    pid = str(body.get("id") or "")
+    prompt = str(body.get("prompt") or "").strip()
+    if not prompt:
+        raise HTTPException(400, "prompt 不能为空")
+    try:
+        import cv2
+        import numpy as np
+        from image_engine.io import read_image
+        src = project.source_path(root, pid)
+        manifest = project.load(root, pid)
+        img = read_image(src)
+        h, w = img.shape[:2]
+        mask = _load_mask_or_400(root, pid, (h, w))
+        ok, src_buf = cv2.imencode(".png", img)
+        if not ok:
+            raise ValueError("源图编码失败")
+        cfg = _cfg(_CTX)
+        result = await ai_edit.ai_edit(
+            src_buf.tobytes(), mask, prompt,
+            provider=str(body.get("provider") or cfg.get("ai_edit_provider") or "openai"),
+            model=str(body.get("model") or cfg.get("ai_edit_model") or ""),
+            base_url=str(cfg.get("ai_edit_base_url") or ""),
+            api_key=str(cfg.get("ai_edit_api_key") or ""),
+            reference_b64=str(body.get("reference_b64") or ""),
+            retries=int(body.get("retries") if body.get("retries") is not None else 1))
+        cloud = cv2.imdecode(np.frombuffer(result["image_png"], np.uint8),
+                             cv2.IMREAD_UNCHANGED)
+        if cloud is None:
+            raise ValueError("云端返回的图片无法解码")
+        if cloud.shape[:2] != (h, w):
+            cloud = cv2.resize(cloud, (w, h), interpolation=cv2.INTER_AREA)
+        # 本地合成：mask 外贴回原图（确定性保证「保留其他区域」）
+        base = img if img.ndim == 3 else cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+        if base.shape[2] == 4:
+            base = base[:, :, :3]
+        if cloud.ndim == 2:
+            cloud = cv2.cvtColor(cloud, cv2.COLOR_GRAY2BGR)
+        elif cloud.shape[2] == 4:
+            cloud = cloud[:, :, :3]
+        keep = (mask > 0)[:, :, None]
+        merged = np.where(keep, cloud, base).astype(np.uint8)
+        ok2, out_buf = cv2.imencode(".png", merged)
+        if not ok2:
+            raise ValueError("结果编码失败")
+        saved = project.save_version(
+            root, pid, out_buf.tobytes(),
+            f"ai_edit[{result['provider']}/{result['model']}]: {prompt[:80]}")
+    except ai_edit.AiEditError as exc:
+        raise HTTPException(502, str(exc)[:500]) from exc
+    except ValueError as exc:
+        _bad_request(exc)
+    try:
+        ops._upsert_history(project._project_dir(root, pid), {
+            "op_id": f"{pid}-ai_edit-{int(_time.time())}",
+            "op": "ai_edit",
+            "input_version": str(manifest.get("current_version") or "v001"),
+            "parameters": {"prompt": prompt[:200], "provider": result["provider"],
+                           "model": result["model"], "attempts": result["attempts"]},
+            "provider": result["provider"], "mode": "cloud",
+            "deterministic": False, "status": "completed",
+            "started_at": _time.time(), "finished_at": _time.time(),
+            "result": saved, "error": None})
+    except Exception:
+        pass
+    return {"ok": True, "operation": {"result": saved, "provider": result["provider"],
+                                      "model": result["model"],
+                                      "attempts": result["attempts"],
+                                      "deterministic": False}}
+
+
+async def _api_ai_providers(request):
+    """云端/本地 Provider 能力清单（UI 据此切换与提示）。"""
+    return {"cloud_edit": ai_edit.providers(),
+            "segment": segment.providers()}
+
+
+async def _api_batch(request):
+    """批量处理（Phase 5）：多个项目执行同一定确定性操作，逐项独立成败。"""
+    root = _workspace_root()
+    body = await request.json()
+    ids = body.get("ids") or []
+    op = str(body.get("op") or "")
+    params = body.get("params") or {}
+    if not isinstance(ids, list) or not ids:
+        raise HTTPException(400, "ids 必须是非空数组")
+    if len(ids) > 20:
+        raise HTTPException(400, "一次最多 20 个项目")
+    results = []
+    for pid in ids:
+        try:
+            src = project.source_path(root, str(pid))
+            manifest = project.load(root, str(pid))
+            pdir = project._project_dir(root, str(pid))
+            rec = ops.execute(
+                root, str(pid), op, params, _engine_fn(op),
+                lambda data, note, _p=str(pid): project.save_version(root, _p, data, note),
+                source_file=src,
+                input_version=str(manifest.get("current_version") or "v001"),
+                project_dir=pdir)
+            results.append({"id": pid, "ok": True,
+                            "version": rec["result"]["version"]})
+        except Exception as exc:               # 单项失败不影响其它项
+            results.append({"id": pid, "ok": False,
+                            "error": str(exc)[:200]})
+    ok_n = sum(1 for r in results if r["ok"])
+    return {"ok": ok_n == len(results), "succeeded": ok_n,
+            "failed": len(results) - ok_n, "results": results}
+
+
+async def _api_export_batch(request):
+    """批量导出（Phase 5）：一个项目的多个版本逐格式导出。"""
+    root = _workspace_root()
+    body = await request.json()
+    pid = str(body.get("id") or "")
+    versions = body.get("versions") or []
+    fmt = str(body.get("fmt") or "png")
+    if not isinstance(versions, list) or not versions:
+        raise HTTPException(400, "versions 必须是非空数组")
+    out, errors = [], []
+    for v in versions[:50]:
+        try:
+            out.append(project.export(root, pid, str(v), fmt))
+        except Exception as exc:
+            errors.append({"version": v, "error": str(exc)[:160]})
+    return {"ok": not errors, "exports": out, "errors": errors}
+
+
 async def _api_panel(request):
     root = _workspace_root()
     projects = project.list_projects(root)
@@ -594,6 +733,10 @@ def setup(ctx: Any) -> None:
     ctx.register_api("GET", "api/mask", _api_mask_get)
     ctx.register_api("POST", "api/mask", _api_mask_save)
     ctx.register_api("POST", "api/mask/apply", _api_mask_apply)
+    ctx.register_api("POST", "api/ai-edit", _api_ai_edit)
+    ctx.register_api("GET", "api/ai-providers", _api_ai_providers)
+    ctx.register_api("POST", "api/batch", _api_batch)
+    ctx.register_api("POST", "api/export-batch", _api_export_batch)
     ctx.register_api("GET", "api/panel", _api_panel)
     ctx.register_panel({
         "id": "overview",
