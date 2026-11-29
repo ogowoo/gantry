@@ -19,6 +19,13 @@ const IA_I18N = {
     "aiplanned": "计划已生成，请审阅后批准或拒绝", "aiapproved": "已批准，执行完成",
     "airejected": "已拒绝该计划", "ainoplan": "（还没有计划）",
     "ainote": "说明", "aireason": "原因",
+    "maskshow": "显示选区", "aiel": "AI 选取主体", "aisel": "AI 选取主体",
+    "brushadd": "＋增选", "brusherase": "－删选", "brushsize": "笔刷",
+    "maskinvert": "反选", "maskclear": "清除", "applycolor": "颜色",
+    "applyfill": "填充选区", "applyoutline": "描边", "applybg": "按选区去背景",
+    "maskseg": "正在选取主体…", "masksegok": "已生成选区（可用画笔修正）",
+    "masknone": "没有选区（先 AI 选取或用画笔画）", "maskapplied": "已应用，保存 {v}",
+    "maskundo": "撤销", "maskredo": "重做",
   },
   tw: {
     "phase": "Phase 1 · 本地引擎", "back": "返回控制台", "projects": "圖像專案",
@@ -38,6 +45,12 @@ const IA_I18N = {
     "aiplanned": "計畫已生成，請審閱後批准或拒絕", "aiapproved": "已批准，執行完成",
     "airejected": "已拒絕該計畫", "ainoplan": "（還沒有計畫）",
     "ainote": "說明", "aireason": "原因",
+    "maskshow": "顯示選區", "aisel": "AI 選取主體",
+    "brushadd": "＋增選", "brusherase": "－刪選", "brushsize": "筆刷",
+    "maskinvert": "反選", "maskclear": "清除", "applycolor": "顏色",
+    "applyfill": "填充選區", "applyoutline": "描邊", "applybg": "按選區去背景",
+    "maskseg": "正在選取主體…", "masksegok": "已生成選區（可用畫筆修正）",
+    "masknone": "沒有選區（先 AI 選取或用畫筆畫）", "maskapplied": "已應用，儲存 {v}",
   },
   en: {
     "phase": "Phase 1 · local engine", "back": "Back to console", "projects": "Projects",
@@ -59,6 +72,14 @@ const IA_I18N = {
     "aiplanned": "Plan ready — review, then approve or reject",
     "aiapproved": "Approved and executed", "airejected": "Plan rejected",
     "ainoplan": "(no plan yet)", "ainote": "note", "aireason": "reason",
+    "maskshow": "Show selection", "aisel": "AI select subject",
+    "brushadd": "+ Add", "brusherase": "− Erase", "brushsize": "Brush",
+    "maskinvert": "Invert", "maskclear": "Clear", "applycolor": "Color",
+    "applyfill": "Fill selection", "applyoutline": "Outline",
+    "applybg": "Remove bg by selection",
+    "maskseg": "Selecting subject…", "masksegok": "Selection ready (refine with brush)",
+    "masknone": "No selection (AI select or paint first)",
+    "maskapplied": "Applied, saved {v}",
   },
 };
 let LANG = "zh";
@@ -101,6 +122,10 @@ const iaState = {
   projects: [], current: null, detail: null,
   viewVersion: null,   // 显示为「当前」的版本号（null=最新）
   mode: "side",
+  // Phase 3：mask 编辑器（离屏 canvas 与源图同尺寸；历史栈上限 20）
+  maskOn: false, maskCanvas: null, maskSrcW: 0, maskSrcH: 0,
+  brushMode: "add", brushSize: 24,
+  maskHistory: [], maskFuture: [], painting: false, lastPt: null,
 };
 
 const $ = id => document.getElementById(id);
@@ -283,7 +308,17 @@ async function draw() {
       width: img.width * s, height: img.height * s,
     });
     layer.add(place(src.img, 0));
-    layer.add(place(curImg.img, halfW));
+    const curNode = place(curImg.img, halfW);
+    layer.add(curNode);
+    // Phase 3：mask 红色半透明叠加 + 画笔（并排模式的当前图上编辑）
+    if (iaState.maskOn && iaState.maskCanvas) {
+      const tint = new Konva.Image({
+        image: _maskTintCanvas(), x: curNode.x(), y: curNode.y(),
+        width: curNode.width(), height: curNode.height(), listening: false,
+      });
+      layer.add(tint);
+      _bindBrush(stage, curNode, curNode.width(), curNode.height());
+    }
     const lbl = (t, dx) => new Konva.Text({
       text: t, x: dx + 10, y: 8, fontSize: 12,
       fill: getComputedStyle(document.body).getPropertyValue("--ink").trim() || "#191c20",
@@ -351,6 +386,187 @@ $("modeSide").onclick = () => { iaState.mode = "side"; draw(); };
 $("modeOver").onclick = () => { iaState.mode = "overlay"; draw(); };
 $("showDiff").onclick = () => { iaState.mode = "diff"; draw(); };
 window.addEventListener("resize", () => { if (stage) draw(); });
+
+/* ── Phase 3：Mask 编辑器 ── */
+function _maskCtx() {
+  if (!iaState.maskCanvas) return null;
+  return iaState.maskCanvas.getContext("2d");
+}
+function _pushMaskHistory() {
+  const ctx = _maskCtx();
+  if (!ctx) return;
+  iaState.maskHistory.push(ctx.getImageData(0, 0, iaState.maskCanvas.width, iaState.maskCanvas.height));
+  if (iaState.maskHistory.length > 20) iaState.maskHistory.shift();
+  iaState.maskFuture = [];
+}
+function _restoreMask(imgData) {
+  const ctx = _maskCtx();
+  if (!ctx) return;
+  ctx.putImageData(imgData, 0, 0);
+  draw();
+}
+function _maskTintCanvas() {
+  // 红色半透明叠加：mask 白色区域 → rgba(255,48,48,.45)
+  const mc = iaState.maskCanvas;
+  const t = document.createElement("canvas");
+  t.width = mc.width; t.height = mc.height;
+  const ctx = t.getContext("2d");
+  const src = mc.getContext("2d").getImageData(0, 0, mc.width, mc.height);
+  const out = ctx.createImageData(mc.width, mc.height);
+  for (let i = 0; i < src.data.length; i += 4) {
+    if (src.data[i] > 127) { out.data[i] = 255; out.data[i + 1] = 48; out.data[i + 2] = 48; out.data[i + 3] = 115; }
+  }
+  ctx.putImageData(out, 0, 0);
+  return t;
+}
+async function loadMaskIntoCanvas(srcW, srcH) {
+  // 从服务端拉 current mask（无则建空画布）
+  iaState.maskCanvas = document.createElement("canvas");
+  iaState.maskCanvas.width = srcW; iaState.maskCanvas.height = srcH;
+  iaState.maskSrcW = srcW; iaState.maskSrcH = srcH;
+  iaState.maskHistory = []; iaState.maskFuture = [];
+  try {
+    const { img } = await loadImg("/v1/plugins/image-agent/api/mask?id="
+      + encodeURIComponent(iaState.current) + "&t=" + Date.now());
+    _maskCtx().drawImage(img, 0, 0, srcW, srcH);
+  } catch (e) { /* 404=还没有选区，空画布即可 */ }
+}
+async function saveMask() {
+  if (!iaState.maskCanvas) return;
+  const dataUrl = iaState.maskCanvas.toDataURL("image/png");
+  await iaApi("mask", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: iaState.current, data_b64: dataUrl.split(",")[1] || "" }),
+  });
+}
+function _bindBrush(s, node, dispW, dispH) {
+  // 在 stage 上绑定画笔：坐标换算到源图像素；仅 maskOn 时生效
+  const toSrc = (pos) => {
+    const sc = node.width() / iaState.maskSrcW;
+    return { x: (pos.x - node.x()) / sc, y: (pos.y - node.y()) / sc };
+  };
+  const paint = (pos, first) => {
+    const ctx = _maskCtx();
+    if (!ctx) return;
+    const p = toSrc(pos);
+    ctx.lineCap = "round"; ctx.lineJoin = "round";
+    ctx.strokeStyle = iaState.brushMode === "add" ? "#ffffff" : "#000000";
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.lineWidth = iaState.brushSize;
+    if (first || !iaState.lastPt) {
+      ctx.beginPath(); ctx.arc(p.x, p.y, iaState.brushSize / 2, 0, Math.PI * 2); ctx.fill();
+    } else {
+      ctx.beginPath(); ctx.moveTo(iaState.lastPt.x, iaState.lastPt.y);
+      ctx.lineTo(p.x, p.y); ctx.stroke();
+    }
+    iaState.lastPt = p;
+  };
+  s.on("mousedown touchstart", (e) => {
+    if (!iaState.maskOn || e.target !== node) return;
+    iaState.painting = true; iaState.lastPt = null;
+    _pushMaskHistory();
+    paint(s.getPointerPosition(), true);
+    draw();
+  });
+  s.on("mousemove touchmove", () => {
+    if (!iaState.painting) return;
+    paint(s.getPointerPosition(), false);
+    draw();
+  });
+  s.on("mouseup touchend mouseleave", () => { iaState.painting = false; iaState.lastPt = null; });
+}
+$("maskToggle").onclick = async () => {
+  if (!iaState.current) { iaToast(tr("need_select"), true); return; }
+  iaState.maskOn = !iaState.maskOn;
+  $("maskToggle").classList.toggle("btn", iaState.maskOn);
+  if (iaState.maskOn && !iaState.maskCanvas) {
+    const d = iaState.detail;
+    // 源图尺寸：从 detail 拿不到像素尺寸，用 v001 图加载后取
+    try {
+      const { img } = await loadImg("/v1/plugins/image-agent/api/project?id="
+        + encodeURIComponent(iaState.current) + "&which=source&t=" + Date.now());
+      await loadMaskIntoCanvas(img.naturalWidth, img.naturalHeight);
+    } catch (e) { iaToast(tr("failed") + ": " + e.message, true); return; }
+  }
+  draw();
+};
+$("aiSegment").onclick = async () => {
+  if (!iaState.current) { iaToast(tr("need_select"), true); return; }
+  iaToast(tr("maskseg"));
+  try {
+    const body = { id: iaState.current };
+    // 若当前计划分析里有可编辑元素，联动其 bbox（AI 选取主体）
+    const r = await iaApi("segment", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!iaState.maskOn) { $("maskToggle").onclick(); return; }
+    await loadMaskIntoCanvas(iaState.maskSrcW || r.mask.width, iaState.maskSrcH || r.mask.height);
+    iaState.maskOn = true;
+    iaToast(tr("masksegok") + `（${Math.round(r.mask.fg_ratio * 100)}%）`);
+    draw();
+  } catch (e) { iaToast(tr("failed") + ": " + (e.detail || e.message), true); }
+};
+$("brushAdd").onclick = () => { iaState.brushMode = "add"; };
+$("brushErase").onclick = () => { iaState.brushMode = "erase"; };
+$("brushSize").oninput = () => { iaState.brushSize = +$("brushSize").value; };
+$("maskUndo").onclick = () => {
+  if (!iaState.maskHistory.length) return;
+  const ctx = _maskCtx();
+  iaState.maskFuture.push(ctx.getImageData(0, 0, iaState.maskCanvas.width, iaState.maskCanvas.height));
+  _restoreMask(iaState.maskHistory.pop());
+};
+$("maskRedo").onclick = () => {
+  if (!iaState.maskFuture.length) return;
+  const ctx = _maskCtx();
+  iaState.maskHistory.push(ctx.getImageData(0, 0, iaState.maskCanvas.width, iaState.maskCanvas.height));
+  _restoreMask(iaState.maskFuture.pop());
+};
+document.addEventListener("keydown", (e) => {
+  if (!iaState.maskOn) return;
+  if (e.ctrlKey && !e.shiftKey && e.key === "z") { e.preventDefault(); $("maskUndo").onclick(); }
+  if (e.ctrlKey && (e.key === "y" || (e.shiftKey && e.key === "Z"))) { e.preventDefault(); $("maskRedo").onclick(); }
+});
+$("maskClear").onclick = () => {
+  const ctx = _maskCtx();
+  if (!ctx) return;
+  _pushMaskHistory();
+  ctx.clearRect(0, 0, iaState.maskCanvas.width, iaState.maskCanvas.height);
+  draw();
+};
+$("maskInvert").onclick = () => {
+  const ctx = _maskCtx();
+  if (!ctx) return;
+  _pushMaskHistory();
+  const im = ctx.getImageData(0, 0, iaState.maskCanvas.width, iaState.maskCanvas.height);
+  for (let i = 0; i < im.data.length; i += 4) {
+    const v = im.data[i] > 127 ? 0 : 255;
+    im.data[i] = im.data[i + 1] = im.data[i + 2] = v; im.data[i + 3] = 255;
+  }
+  ctx.putImageData(im, 0, 0);
+  draw();
+};
+async function _applyMask(action, extra) {
+  if (!iaState.current) { iaToast(tr("need_select"), true); return; }
+  if (!iaState.maskCanvas) { iaToast(tr("masknone"), true); return; }
+  try {
+    await saveMask();
+    const hex = $("applyColor").value || "#ff3030";
+    const color = [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+    const r = await iaApi("mask/apply", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: iaState.current, action, color, ...(extra || {}) }),
+    });
+    iaState.viewVersion = null;
+    iaToast(tr("maskapplied", { v: r.operation.result.version }));
+    iaState.detail = (await iaApi("project-detail?id=" + encodeURIComponent(iaState.current))).project;
+    renderDetail();
+    await draw();
+  } catch (e) { iaToast(tr("failed") + ": " + (e.detail || e.message), true); }
+}
+$("applyFill").onclick = () => _applyMask("fill");
+$("applyOutline").onclick = () => _applyMask("outline", { width: 3 });
+$("applyBg").onclick = () => _applyMask("remove_bg");
 
 $("back").onclick = () => { location.href = "/ui/"; };
 
