@@ -57,7 +57,7 @@ def validate_op_params(op: str, parameters: dict | None) -> dict:
 
     if op == "crop":
         x, y, w, h = (_int(k) for k in ("x", "y", "width", "height"))
-        if None not in (x, y, w, h):
+        if None not in (x, y, w, h) and not problems:
             if w <= 0 or h <= 0:
                 problems.append(f"width/height 必须 > 0（收到 {w}x{h}）")
             else:

@@ -91,10 +91,13 @@ class RetirementTests(unittest.TestCase):
 
 class RouteTests(unittest.TestCase):
     def test_module_route_allows_js_and_css_files(self):
-        # 正则现在同时放行 js/<名字>.js 与 css/<名字>.css（样式也按块拆开了）
-        self.assertRegex(ROUTES, r're\.fullmatch\(r"\(\?:js\|css\|img\)/',
-                         "/ui 资产路由要放行 js/*.js、css/*.css 与 img/*.png（手册截图）")
+        # 正则放行 js/<名字>.js、css/<名字>.css、img/<名字>.png 与 vendor/<名字>.js
+        # （vendor 是 Image Agent 独立页的 Konva 等第三方库，Phase 1 复查放行）
+        self.assertRegex(ROUTES, r're\.fullmatch\(r"\(\?:js\|css\|img\|vendor\)/',
+                         "/ui 资产路由要放行 js/*.js、css/*.css、img/*.png 与 vendor/*.js")
         self.assertIn("png", ROUTES, "img 资产要放行 png")
+        self.assertIn("image-agent.html", ROUTES,
+                      "Image Agent 独立页必须在白名单（Phase 1 复查发现的 404 阻断）")
         self.assertIn("{asset:path}", ROUTES, "资产路由要支持子路径（js/main.js）")
 
     def test_module_route_still_blocks_traversal(self):

@@ -536,6 +536,22 @@ class TrayTokenTests(unittest.TestCase):
         (tmp / "config.json").write_text(cfg_text, encoding="utf-8")
         return tray_mod.Tray(port=9, root=tmp)
 
+    def setUp(self):
+        # 隔离进程环境：_api_token 第一档是 GANTRY_API_TOKEN，别的测试
+        # （如 test_start_token 的 ensure_api_token）会在进程里写它——
+        # 不隔离的话"未解析占位符返回空"这类断言会被环境污染（全量回归实测）。
+        import os
+        self._saved_env = {k: os.environ.pop(k, None)
+                           for k in ("GANTRY_API_TOKEN", "GANTRY_TOKEN")}
+
+    def tearDown(self):
+        import os
+        for k, v in self._saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
     def test_falls_back_to_config_literal(self):
         import json
         import os

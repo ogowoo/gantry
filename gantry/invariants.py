@@ -524,8 +524,10 @@ def _ui_assets_whitelisted() -> None:
     absent = sorted(x for x in local if not (web / x).is_file())
     if absent:
         raise InvariantError(f"index.html 引用了不存在的文件: {absent}")
-    # tuple 里的精确名必须仍被页面引用
-    stale = sorted(a2 for a2 in allowed if a2 not in local)
+    # tuple 里的精确名必须仍被页面引用——但**独立页面**（webui 下真实存在的 .html）
+    # 不需要被 index.html 引用：它自己就是页面（如 image-agent.html，Phase 1）。
+    stale = sorted(a2 for a2 in allowed if a2 not in local
+                   and not (a2.endswith(".html") and (web / a2).is_file()))
     if stale:
         raise InvariantError(f"白名单里有页面未引用的条目（可能已废弃）: {stale}")
     # 反向：css/ 下的样式文件都要被页面引用（否则是死文件或漏加载）。

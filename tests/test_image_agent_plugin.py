@@ -124,6 +124,13 @@ class OpsProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError) as cm:
             ia_ops.validate_op_params("crop", {"x": 1, "y": 2, "width": -3})
         self.assertIn("width", str(cm.exception))
+        # 全参数都在但坐标为负：协议层必须拒绝（不能靠引擎 max(0,x) 静默吞掉）
+        with self.assertRaises(ValueError) as cm2:
+            ia_ops.validate_op_params("crop", {"x": -5, "y": 0, "width": 10, "height": 10})
+        self.assertIn("x", str(cm2.exception))
+        with self.assertRaises(ValueError) as cm3:
+            ia_ops.validate_op_params("crop", {"x": 0, "y": -1, "width": 10, "height": 10})
+        self.assertIn("y", str(cm3.exception))
         with self.assertRaises(ValueError):
             ia_ops.validate_op_params("resize", {})
         with self.assertRaises(ValueError):
@@ -263,7 +270,10 @@ class ApiHandlerTests(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _create(self):
-        req = _FakeRequest(form={"name": "api 测试", "file": _FakeUpload("原图.png", _png_bytes())})
+        import base64 as _b64
+        req = _FakeRequest(json_body={
+            "name": "api 测试", "filename": "原图.png",
+            "data_b64": _b64.b64encode(_png_bytes()).decode()})
         r = asyncio.run(ia_plugin._api_create(req))
         self.assertTrue(r["ok"])
         return r["project"]["id"]
@@ -314,11 +324,20 @@ class ApiHandlerTests(unittest.TestCase):
             asyncio.run(ia_plugin._api_project(req))
 
     def test_oversize_upload_rejected(self):
+        import base64 as _b64
         big = cv2.imencode(".png", np.zeros((6000, 6000, 3), np.uint8))[1].tobytes()
-        req = _FakeRequest(form={"name": "big", "file": _FakeUpload("big.png", big)})
+        req = _FakeRequest(json_body={"name": "big", "filename": "big.png",
+                                      "data_b64": _b64.b64encode(big).decode()})
         with self.assertRaises(Exception) as cm:
             asyncio.run(ia_plugin._api_create(req))
         self.assertIn("上限", str(cm.exception))
+
+    def test_bad_base64_rejected(self):
+        req = _FakeRequest(json_body={"name": "x", "filename": "x.png",
+                                      "data_b64": "!!!not-base64!!!"})
+        with self.assertRaises(Exception) as cm:
+            asyncio.run(ia_plugin._api_create(req))
+        self.assertIn("base64", str(cm.exception))
 
 
 if __name__ == "__main__":

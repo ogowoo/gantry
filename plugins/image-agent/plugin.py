@@ -153,12 +153,21 @@ async def _api_projects(request):
 
 async def _api_create(request):
     root = _workspace_root()
-    form = await request.form()
-    name = str(form.get("name") or "")
-    up = form.get("file")
-    if up is None or not getattr(up, "filename", ""):
-        raise HTTPException(400, "需要上传图片文件（表单字段 file）")
-    data = await up.read()
+    # JSON base64 上传（与主界面 composer 附件同一先例）：项目无 python-multipart
+    # 依赖，request.form() 会 500——Phase 1 复查发现的阻断缺陷，已改 JSON。
+    import base64
+    body = await request.json()
+    name = str(body.get("name") or "")
+    filename = str(body.get("filename") or "image.png")
+    data_b64 = str(body.get("data_b64") or "")
+    if not data_b64:
+        raise HTTPException(400, "需要上传图片（字段 data_b64，base64 编码）")
+    try:
+        data = base64.b64decode(data_b64, validate=True)
+    except Exception:
+        raise HTTPException(400, "data_b64 不是合法 base64")
+    if not data:
+        raise HTTPException(400, "上传的图片是空文件")
     # 解码校验 + 尺寸上限（防超大图直接落盘）
     import cv2
     import numpy as np
@@ -169,7 +178,7 @@ async def _api_create(request):
     max_mp = float(_cfg(_CTX).get("max_input_megapixels", 25))
     if mp > max_mp:
         raise HTTPException(400, f"图片 {mp:.1f}MP 超过上限 {max_mp}MP")
-    m = project.create(root, name, str(up.filename), data)
+    m = project.create(root, name, filename, data)
     return {"ok": True, "project": m}
 
 

@@ -137,16 +137,24 @@ function renderDetail() {
   });
 }
 
-/* ── 上传 ── */
+/* ── 上传（JSON base64，与主界面 composer 附件同一先例；服务端无 multipart 依赖） ── */
 $("uploadBtn").onclick = async () => {
   const f = $("fileIn").files && $("fileIn").files[0];
-  if (!f) { iaToast(tr("need_select") === "" ? "请选择文件" : tr("noproj"), true); return; }
-  const fd = new FormData();
-  fd.append("file", f);
-  fd.append("name", $("projName").value || "");
+  if (!f) { iaToast(tr("need_select"), true); return; }
   iaToast(tr("uploading"));
   try {
-    const r = await iaApi("projects", { method: "POST", body: fd });
+    const dataUrl = await new Promise((res, rej) => {
+      const rd = new FileReader();
+      rd.onload = () => res(rd.result);
+      rd.onerror = () => rej(new Error("read failed"));
+      rd.readAsDataURL(f);
+    });
+    const b64 = String(dataUrl).split(",")[1] || "";
+    const r = await iaApi("projects", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: $("projName").value || "", filename: f.name, data_b64: b64 }),
+    });
     $("fileIn").value = "";
     iaToast(tr("created"));
     await loadProjects(r.project.id);
