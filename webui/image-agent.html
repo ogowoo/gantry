@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Image Agent</title>
+<style>
+/* Image Agent 页面样式：独立页（不依赖现有 css 模块）；token 双主题 */
+:root{
+  --bg:#f6f6f4; --panel:#fff; --panel2:#efefec; --ink:#191c20; --muted:#5b626b;
+  --line:#dcdcd7; --accent:#3a4fa8; --accent-ink:#e9edff;
+  --ok:#1f7a4d; --bad:#b03a3a; --code:#2b3038; --code-bg:#eef0f2;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#15171b; --panel:#1d2026; --panel2:#23262d; --ink:#e6e8ec; --muted:#9aa1ab;
+    --line:#33373f; --accent:#8fa2f5; --accent-ink:#1d2026; --ok:#58b98b; --bad:#e07f7f;
+    --code:#d5d9e0; --code-bg:#23262d; color-scheme:dark; }
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font-family:"Segoe UI",system-ui,-apple-system,sans-serif;font-size:14px;line-height:1.5}
+header.top{display:flex;align-items:center;gap:.6rem;padding:.5rem 1rem;
+  border-bottom:1px solid var(--line);background:var(--panel)}
+header.top h1{font-size:1.05rem;margin:0;font-weight:600}
+header.top .sub{color:var(--muted);font-size:.8rem}
+header.top .sp{flex:1}
+.btn{background:var(--accent);color:var(--accent-ink);border:none;border-radius:6px;
+  padding:.4rem .9rem;cursor:pointer;font-size:.85rem}
+.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+.btn:disabled{opacity:.5;cursor:default}
+main{display:grid;grid-template-columns:260px 1fr 300px;gap:0;height:calc(100% - 42px)}
+@media (max-width:900px){main{grid-template-columns:1fr;overflow:auto;height:auto}
+  .col{border-bottom:1px solid var(--line)}}
+.col{padding:.9rem;overflow:auto;background:var(--panel)}
+.col.l{border-right:1px solid var(--line)}
+.col.r{border-left:1px solid var(--line)}
+h2{font-size:.85rem;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:.4rem 0 .6rem}
+input,select{width:100%;background:var(--panel2);color:var(--ink);border:1px solid var(--line);
+  border-radius:6px;padding:.35rem .5rem;font-size:.85rem;margin:.2rem 0 .6rem}
+label{font-size:.8rem;color:var(--muted);display:block;margin-top:.4rem}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:.5rem}
+.item{background:var(--panel2);border:1px solid var(--line);border-radius:8px;
+  padding:.5rem .7rem;margin-bottom:.5rem;cursor:pointer}
+.item.sel{border-color:var(--accent)}
+.item .t{font-weight:600;font-size:.85rem}
+.item .m{color:var(--muted);font-size:.78rem}
+.vers{list-style:none;padding:0;margin:0}
+.vers li{display:flex;gap:.5rem;align-items:center;padding:.3rem .5rem;border-radius:6px;cursor:pointer}
+.vers li:hover{background:var(--panel2)}
+.vers li.sel{background:var(--code-bg);color:var(--code)}
+.vers .badge{font-family:ui-monospace,Consolas,monospace;font-size:.75rem}
+.hist{font-size:.78rem;color:var(--muted);margin:0;padding-left:1.1rem}
+.hist .ok{color:var(--ok)} .hist .fail{color:var(--bad)}
+.canvasbox{position:relative;background:var(--bg);min-height:320px;display:flex;
+  flex-direction:column;align-items:center;justify-content:center;gap:.6rem}
+.canvasbox .hint{color:var(--muted)}
+.toolbar{display:flex;gap:.5rem;flex-wrap:wrap;justify-content:center}
+.toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--code);
+  color:var(--code-bg);padding:.5rem 1rem;border-radius:8px;font-size:.85rem;z-index:50;
+  display:none;max-width:80vw}
+.toast.err{background:var(--bad);color:#fff}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Image Agent</h1><span class="sub" data-i="phase">Phase 1 · 本地引擎</span>
+  <span class="sp"></span>
+  <button class="btn ghost" data-act="back">‹ <span data-i="back">返回控制台</span></button>
+</header>
+<main>
+  <div class="col l">
+    <h2 data-i="projects">图像项目</h2>
+    <div id="projList"></div>
+    <h2 data-i="upload">上传新图片</h2>
+    <input type="file" id="fileIn" accept="image/png,image/jpeg,image/webp,image/bmp,image/tiff">
+    <label data-i="pname">项目名（可选）</label>
+    <input id="projName" placeholder="默认用文件名">
+    <button class="btn" id="uploadBtn" data-i="create">创建项目</button>
+  </div>
+  <div class="col">
+    <div class="canvasbox" id="canvasBox">
+      <div class="hint" data-i="noproj">上传图片创建项目，或从左侧选择项目</div>
+    </div>
+    <div class="toolbar">
+      <button class="btn ghost" id="modeSide" data-i="side">并排</button>
+      <button class="btn ghost" id="modeOver" data-i="overlay">叠加滑块</button>
+      <button class="btn ghost" id="showDiff" data-i="diff">差异图</button>
+    </div>
+  </div>
+  <div class="col r">
+    <h2 data-i="ops">操作（当前版本上执行）</h2>
+    <label data-i="op">操作</label>
+    <select id="opSel">
+      <option value="crop">crop — 裁切</option>
+      <option value="resize">resize — 缩放</option>
+      <option value="remove_bg">remove_bg — 背景处理</option>
+    </select>
+    <div id="cropP" class="oparams">
+      <div class="row2">
+        <div><label>x</label><input id="cX" type="number" value="0" min="0"></div>
+        <div><label>y</label><input id="cY" type="number" value="0" min="0"></div>
+        <div><label>width</label><input id="cW" type="number" value="100" min="1"></div>
+        <div><label>height</label><input id="cH" type="number" value="100" min="1"></div>
+      </div>
+    </div>
+    <div id="rsP" class="oparams" style="display:none">
+      <div class="row2">
+        <div><label>width（0=按比例）</label><input id="rW" type="number" value="0" min="0"></div>
+        <div><label>height（0=按比例）</label><input id="rH" type="number" value="0" min="0"></div>
+      </div>
+    </div>
+    <div id="bgP" class="oparams" style="display:none">
+      <div class="row2">
+        <div><label>method</label>
+          <select id="bgM"><option value="border">border</option><option value="color">color</option></select></div>
+        <div><label>tolerance (0-255)</label><input id="bgT" type="number" value="16" min="0" max="255"></div>
+      </div>
+    </div>
+    <button class="btn" id="runOp" data-i="run">执行并保存新版本</button>
+    <h2 data-i="versions">版本</h2>
+    <ul class="vers" id="verList"></ul>
+    <h2 data-i="history">操作历史</h2>
+    <ol class="hist" id="histList"></ol>
+    <h2 data-i="export">导出</h2>
+    <div class="row2">
+      <div><label data-i="fmt">格式</label>
+        <select id="expFmt"><option value="png">PNG</option><option value="jpg">JPG</option></select></div>
+      <div><label>&nbsp;</label><button class="btn" id="exportBtn" data-i="exportbtn">导出当前版本</button></div>
+    </div>
+    <a id="expLink" style="display:none"></a>
+  </div>
+</main>
+<div class="toast" id="toast"></div>
+<script src="vendor/konva.js"></script>
+<script type="module" src="js/imageagent.js"></script>
+</body>
+</html>

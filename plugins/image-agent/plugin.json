@@ -1,0 +1,28 @@
+{
+  "name": "image-agent",
+  "version": "0.1.0",
+  "description": "通用 AI 图片编辑 Agent——本地图像引擎 + 项目版本库（Phase 1：上传/裁切/缩放/背景处理/版本/对比/导出）",
+  "gantry": {
+    "entry": "plugin.py",
+    "permissions": ["tools", "api", "files", "ui"],
+    "contributes": {
+      "tools": ["image_crop", "image_resize", "image_remove_bg"],
+      "api": [
+        "GET api/projects",
+        "POST api/projects",
+        "GET api/project",
+        "GET api/project-detail",
+        "POST api/project-op",
+        "POST api/project-export",
+        "GET api/panel"
+      ]
+    },
+    "config": {
+      "projects_dir": "projects",
+      "max_input_megapixels": 25,
+      "version_retention": 100,
+      "remove_bg_tolerance": 16
+    },
+    "allow_uninstall": true
+  }
+}

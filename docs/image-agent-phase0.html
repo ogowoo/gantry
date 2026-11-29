@@ -1,0 +1,253 @@
+<title>Image Agent Phase 0</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* 设计计划：技术审阅文档——冷调纸色底 + 墨色正文 + 靛蓝点缀；IBM Plex Sans/Mono 工程味；单栏文档、宽表横向滚动、结论前置 */
+:root{
+  --bg:#f6f6f4; --panel:#ffffff; --ink:#191c20; --muted:#5b626b;
+  --line:#dcdcd7; --line-strong:#c6c6c0;
+  --accent:#3a4fa8; --accent-ink:#2c3d86;
+  --ok:#1f7a4d; --ok-bg:#e7f3ec; --warn:#9a6b00; --warn-bg:#faf3e0; --bad:#b03a3a; --bad-bg:#f9eaea;
+  --code-bg:#eef0f2; --code-ink:#2b3038;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#15171b; --panel:#1d2026; --ink:#e6e8ec; --muted:#9aa1ab;
+  --line:#33373f; --line-strong:#454a54;
+  --accent:#8fa2f5; --accent-ink:#a9b8f7;
+  --ok:#58b98b; --ok-bg:#16261f; --warn:#d9b057; --warn-bg:#2b2415; --bad:#e07f7f; --bad-bg:#2c1a1a;
+  --code-bg:#23262d; --code-ink:#d5d9e0;
+  color-scheme: dark;
+}}
+:root[data-theme="dark"]{
+  --bg:#15171b; --panel:#1d2026; --ink:#e6e8ec; --muted:#9aa1ab;
+  --line:#33373f; --line-strong:#454a54;
+  --accent:#8fa2f5; --accent-ink:#a9b8f7;
+  --ok:#58b98b; --ok-bg:#16261f; --warn:#d9b057; --warn-bg:#2b2415; --bad:#e07f7f; --bad-bg:#2c1a1a;
+  --code-bg:#23262d; --code-ink:#d5d9e0;
+  color-scheme: dark;
+}
+body{background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.6;margin:0;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));}
+.wrap{max-width:880px;margin:0 auto;padding-block:2rem 5rem;}
+/* 页眉 */
+header.doc{border-bottom:2px solid var(--line-strong);padding-bottom:1.2rem;margin-bottom:1.6rem;}
+.eyebrow{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:.78rem;letter-spacing:.08em;color:var(--accent);text-transform:uppercase;margin:0 0 .5rem;}
+h1{font-size:clamp(1.6rem,4vw,2.2rem);line-height:1.15;margin:0 0 .6rem;font-weight:700;letter-spacing:-.01em;text-wrap:balance;}
+.meta{display:flex;flex-wrap:wrap;gap:.4rem .9rem;color:var(--muted);font-size:.9rem;}
+.meta b{color:var(--ink);font-weight:600;}
+/* 结论卡 */
+.conclusion{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:8px;padding:1rem 1.2rem;margin:0 0 2.2rem;}
+.conclusion h2{margin:0 0 .5rem;font-size:1.02rem;}
+.conclusion p{margin:0;}
+/* 章节 */
+section{margin-bottom:2.2rem;}
+h2{font-size:1.22rem;font-weight:700;letter-spacing:-.01em;margin:0 0 .7rem;padding-bottom:.35rem;border-bottom:1px solid var(--line);text-wrap:balance;}
+h3{font-size:1rem;font-weight:600;margin:1.3rem 0 .5rem;}
+p{margin:.5rem 0;}
+strong{font-weight:600;}
+a{color:var(--accent-ink);}
+ul,ol{margin:.5rem 0;padding-left:1.3rem;}
+li{margin:.25rem 0;}
+code,.mono{font-family:"IBM Plex Mono",ui-monospace,Consolas,monospace;font-size:.86em;background:var(--code-bg);color:var(--code-ink);padding:.08em .35em;border-radius:4px;}
+pre{background:var(--code-bg);color:var(--code-ink);border:1px solid var(--line);border-radius:8px;padding:.9rem 1rem;overflow-x:auto;font-family:"IBM Plex Mono",ui-monospace,Consolas,monospace;font-size:.82rem;line-height:1.5;}
+pre code{background:none;padding:0;}
+/* 表格 */
+.tblwrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px;}
+table{border-collapse:collapse;width:100%;font-size:.9rem;min-width:520px;}
+th{background:var(--code-bg);text-align:left;font-weight:600;font-size:.82rem;letter-spacing:.03em;color:var(--muted);text-transform:uppercase;}
+th,td{padding:.55rem .8rem;border-bottom:1px solid var(--line);vertical-align:top;}
+tr:last-child td{border-bottom:none;}
+td code{white-space:nowrap;}
+/* 状态徽标 */
+.chip{display:inline-block;font-size:.78rem;font-weight:600;padding:.1rem .55rem;border-radius:999px;white-space:nowrap;}
+.ok{color:var(--ok);background:var(--ok-bg);}
+.warn{color:var(--warn);background:var(--warn-bg);}
+.bad{color:var(--bad);background:var(--bad-bg);}
+/* 决策清单 */
+.decisions{counter-reset:dec;list-style:none;padding:0;margin:.6rem 0;}
+.decisions li{counter-increment:dec;display:flex;gap:.7rem;align-items:baseline;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:.7rem .9rem;margin:.5rem 0;}
+.decisions li::before{content:counter(dec,decimal-leading-zero);font-family:"IBM Plex Mono",monospace;color:var(--accent);font-size:.85rem;font-weight:500;}
+.note{border-left:3px solid var(--warn);background:var(--warn-bg);color:var(--ink);padding:.6rem .9rem;border-radius:0 6px 6px 0;font-size:.9rem;margin:.8rem 0;}
+.toc{display:flex;flex-wrap:wrap;gap:.35rem .8rem;list-style:none;padding:0;margin:.4rem 0 1.6rem;font-size:.88rem;}
+.toc a{text-decoration:none;}
+.toc a:hover{text-decoration:underline;}
+footer.doc{border-top:1px solid var(--line);margin-top:2.5rem;padding-top:1rem;color:var(--muted);font-size:.85rem;}
+@media (max-width:560px){.wrap{padding-block:1.2rem 4rem} h1{font-size:1.5rem}}
+</style>
+<header class="doc wrap" style="padding-bottom:0;border-bottom:2px solid var(--line-strong);">
+  <p class="eyebrow">Image Agent V1.0 · Phase 0 · 独立审查稿</p>
+  <h1>Gantry 现状调查与技术接入方案</h1>
+  <div class="meta">
+    <span><b>项目：</b>通用 AI 图片编辑 Agent</span>
+    <span><b>日期：</b>2026-11-29</span>
+    <span><b>基线：</b>main <code>91531de</code>（v0.12.0-beta.44）</span>
+    <span class="chip warn">未开始写代码</span>
+  </div>
+</header>
+<div class="wrap" style="padding-top:1.6rem;">
+<nav aria-label="目录">
+<ul class="toc">
+  <li><a href="#s0">0 结论</a></li><li><a href="#s1">1 现有架构</a></li><li><a href="#s2">2 可复用模块</a></li><li><a href="#s3">3 需新增</a></li><li><a href="#s4">4 需修改</a></li><li><a href="#s5">5 本地依赖</a></li><li><a href="#s6">6 云端依赖</a></li><li><a href="#s7">7 兼容性风险</a></li><li><a href="#s8">8 Phase 1 方案</a></li><li><a href="#s9">9 待决策项</a></li>
+</ul>
+</nav>
+
+<section class="conclusion" id="s0">
+  <h2>0 · 一句话结论</h2>
+  <p>Image Agent 的 <strong>Agent 调度、审批、Provider、持久化、WebUI 骨架在 Gantry 里全部有现成底座</strong>，最佳接入方式是「<strong>独立图像处理引擎包 + Gantry 插件 + WebUI 内嵌页面</strong>」：引擎与 Gantry 零耦合（纯 numpy/opencv/pillow），插件把引擎能力注册成 Agent 工具与 API，UI 复用现有 ESM 前端体系新开一个页面。<br>最大的架构分歧点是任务书指定的「React + TypeScript + Konva」与 Gantry 现有「纯 ESM 无构建」前端体系的冲突——本稿给出两种裁决路径，需双方拍板（<a href="#s9">见 §9</a>）。</p>
+</section>
+
+<section id="s1">
+<h2>1 · Gantry 当前架构（与 Image Agent 相关部分）</h2>
+<h3>1.1 分层</h3>
+<p>Gantry 是本地 Agent 自动化平台（见 <code>docs/ARCHITECTURE.md</code> 基线）：<strong>FastAPI 服务层</strong>（<code>app.py</code>/<code>start.py</code>，<code>api_token</code> 鉴权）→ <strong>Agent 层</strong>（<code>AgentRunner</code> 循环：提示词装配 → 动作解析 → 工具分发 → 验证门 → 结果回灌，支持批量动作、spill 落盘、会话切换续跑）→ <strong>浏览器/Provider 双通道</strong>（Playwright 驱动 Edge 的 Copilot 网页 + OpenAI 兼容 Provider，<strong>含 vision 能力</strong>）→ <strong>SQLite 持久化</strong>（sessions/messages/steps/file_events + kb.db + tasks.db）→ <strong>WebUI</strong>（纯 ESM、无构建步骤，三级 i18n）。</p>
+<h3>1.2 插件体系（主要挂载点）</h3>
+<div class="tblwrap"><table>
+<tr><th>能力</th><th>接口</th><th>证据</th></tr>
+<tr><td>Agent 工具</td><td><code>ctx.register_tool(name, fn, description, arguments, approval=False)</code></td><td><code>gantry/plugins.py:183</code></td></tr>
+<tr><td>HTTP API</td><td><code>ctx.register_api(method, path, handler)</code> → <code>/v1/plugins/&lt;name&gt;/api/…</code></td><td><code>gantry/plugins.py:200</code></td></tr>
+<tr><td>界面面板</td><td><code>ctx.register_panel({id,title,view:kv|list|table,api})</code></td><td><code>gantry/plugins.py:220</code></td></tr>
+<tr><td>模型 Provider</td><td><code>ctx.register_provider(name, cfg)</code>（OpenAI 兼容）</td><td>deepseek-web 插件实测</td></tr>
+<tr><td>落盘 / 配置</td><td><code>ctx.save_file(rel, data)</code>；manifest <code>config</code> 默认值 + 插件管理页可改</td><td>image-gen 插件</td></tr>
+</table></div>
+<p>现成样板：<strong>image-gen</strong>（文生图：通义万相/OpenAI + 回退策略——「图像生成 Provider」雏形）；<strong>deepseek-web</strong>（register_provider + 面板 + 状态缓存）；<strong>kb</strong>（可选重依赖的懒加载范式）。</p>
+<h3>1.3 与图片处理直接相关的现有资产</h3>
+<div class="tblwrap"><table>
+<tr><th>资产</th><th>现状</th><th>对 Image Agent 的意义</th></tr>
+<tr><td><code>fileview.py</code></td><td>IMAGE_EXT 识别 + 图片卡片展示</td><td>复用扩展名表与展示</td></tr>
+<tr><td><code>webui/js/composer.js</code></td><td>粘贴/拖拽附件上传（<code>data/uploads/</code>）</td><td><strong>图片上传入口直接复用</strong></td></tr>
+<tr><td><code>kb_ocr.py</code></td><td><strong>RapidOCR（ONNX、CPU、中文强）懒加载单例</strong> + 可选 Xiaomi OCR</td><td>P1 的 OCR Provider <strong>基本已具备</strong></td></tr>
+<tr><td><code>providers.py</code></td><td>vision 标志 + base64 image block（kimi/anthropic 实测）</td><td>视觉理解 Provider 走现有体系</td></tr>
+<tr><td><code>approvals.js</code> + 审批后端</td><td>「仅本次 / 整会话放行 / 拒绝」+ 参数摘要横幅</td><td>逐操作人工确认的<strong>现成模式</strong></td></tr>
+<tr><td><code>snapshots.py</code></td><td>SnapshotStore：逐回合 capture/diff/versions/回滚</td><td>思路复用；<strong>≠</strong>项目版本库（§7.5）</td></tr>
+<tr><td><code>task_plan</code>（tasks.db）</td><td>任务图：计划→任务→验收状态机</td><td>状态机思想参考，数据结构需插件自有</td></tr>
+</table></div>
+<h3>1.4 本机运行环境（实测）</h3>
+<ul>
+<li>Windows 11 Pro（10.0.26300），Edge 自动化就绪。</li>
+<li>venv 已装：<strong>opencv-python-headless 5.0.0.93、Pillow 13.0.0、numpy 2.5.4、onnxruntime 1.31.1、torch 2.15.0（cuda: False，纯 CPU）、torchvision、transformers 5.22.2</strong>。</li>
+<li class="note" style="list-style:none">⚠️ <code>pyproject.toml</code> 正式依赖<strong>只声明了 Pillow/numpy</strong>——opencv/torch/onnx 是 venv 里的「环境既有物」，新机器 <code>pip install .</code> 不会带上（§7.2）。</li>
+<li>无 GPU——与任务书「集成显卡环境优先保证 CPU」一致，SAM 2 必须过性能测试。</li>
+</ul>
+</section>
+
+<section id="s2">
+<h2>2 · 可直接复用的模块（对照任务书 3.1）</h2>
+<div class="tblwrap"><table>
+<tr><th>任务书模块</th><th>复用 Gantry 资产</th><th>复用方式</th></tr>
+<tr><td>Agent 调度（Agent Layer）</td><td><code>AgentRunner</code> + 工具面裁剪 + 验证门 + 审批 + spill</td><td>图像操作注册成 Agent 工具，自然语言任务进入现有循环，<strong>零改动</strong></td></tr>
+<tr><td>AI Provider Layer</td><td><code>providers.py</code>（vision/base64）、image-gen 文生图、kb_ocr</td><td>视觉理解/生成/OCR 三个 Provider 有现成底座；分割需新增</td></tr>
+<tr><td>Workflow 的 Undo/版本</td><td><code>snapshots.py</code> 的 capture/diff/versions 思路</td><td>思路复用；实现按 §3 新写项目级版本库</td></tr>
+<tr><td>Review 的「人工确认」</td><td>审批系统（仅本次/放行/拒绝 + 参数摘要）</td><td>沿用交互模式；画布/Mask 编辑器需新增</td></tr>
+<tr><td>文件上传 / 导出</td><td>composer 附件 + <code>/v1/uploads</code>；fileview 下载入口</td><td>直接复用</td></tr>
+<tr><td>配置/凭据管理</td><td>Provider 凭据（env）+ 插件 config（已有防外送校验）</td><td>API Key 走现有 provider 体系</td></tr>
+<tr><td>测试设施</td><td><code>tests/</code> + CI 门（ESM 严格解析、Trusted Release）</td><td>引擎确定性操作单测直接入现有体系</td></tr>
+</table></div>
+<p><strong>结论：任务书要求的「不重复开发 Agent 基础设施」成立——新增量集中在图像引擎本身 + 项目版本库 + 画布 UI 三块。</strong></p>
+</section>
+
+<section id="s3">
+<h2>3 · 需要新增的模块</h2>
+<div class="tblwrap"><table>
+<tr><th>模块</th><th>内容</th><th>依赖</th></tr>
+<tr><td><code>image_engine/</code>（独立包，P0）</td><td>纯函数操作：crop / resize / remove_bg / mask / fill_holes / outline / color_replace / quantize / compare / export；Mask 统一为与源图同尺寸数组；全部确定性、可单测</td><td>numpy + opencv + Pillow <strong>only</strong>，不 import Gantry</td></tr>
+<tr><td><code>plugins/image-agent/</code>（P0–P4）</td><td>插件：manifest + 项目库 + Agent 工具注册 + UI API + 面板/页面</td><td>Gantry 插件体系</td></tr>
+<tr><td>项目与版本库（P0）</td><td><code>projects/&lt;id&gt;/</code>：<code>source/</code>（只读）、<code>masks/</code>、<code>operations/</code>、<code>versions/v001…</code>、<code>exports/</code></td><td>SQLite 或 JSON index</td></tr>
+<tr><td>EditPlan 数据协议（P1）</td><td>统一 <code>edit_plan.json</code> schema + 操作协议状态机，插件内校验，模型输出不合规即拒绝重生成</td><td>—</td></tr>
+<tr><td>视觉分析 Provider（P1）</td><td>调现有 vision provider，输出结构化结果（image_type/elements[bbox,editable]），JSON schema 约束</td><td>providers.py</td></tr>
+<tr><td>画布 UI（P1 基础 / P3 完整）</td><td>上传→分析→计划确认→执行→预览→修正→导出；Konva 对比/叠加/缩放；P3 加 Mask 编辑、画笔、撤销重做</td><td>vendored Konva</td></tr>
+<tr><td>分割 Provider（P3）</td><td>SAM 2（本地 CPU 性能测试先行；不过则云端分割或轻量替代）</td><td>P3 可选依赖</td></tr>
+<tr><td>云端图像编辑 Provider（P4）</td><td>GPT Image 类：蒙版局部重绘、参考图、重试、本地/云端切换</td><td>image-gen 模式扩</td></tr>
+</table></div>
+</section>
+
+<section id="s4">
+<h2>4 · 需要修改的模块（最小侵入）</h2>
+<div class="tblwrap"><table>
+<tr><th>修改</th><th>理由</th><th>侵入度</th></tr>
+<tr><td><code>pyproject.toml</code> 增加 <code>opencv-python-headless</code>（P0 必须）</td><td>引擎硬依赖；headless 包小、纯 CPU</td><td>一行依赖；<strong>需双方确认</strong></td></tr>
+<tr><td>插件依赖：沿用 kb 的「可选依赖 + 懒导入 + 可行动报错」范式，<strong>不新增机制</strong></td><td>插件体系无 pip 依赖机制</td><td>零改动</td></tr>
+<tr><td>WebUI 新增 image-agent 页面路由（静态页 + 路由放行）</td><td>现有 masks 放不下完整画布工作流；新增页而非改造现有页</td><td>新增一静态文件 + 一条路由</td></tr>
+<tr><td>审批系统：无需改动（image 工具用 <code>approval=True</code> 注册即接入）</td><td>人工确认（P1）与画布审批（P3）分阶段</td><td>零改动</td></tr>
+</table></div>
+<p><strong>明确不修改</strong>：AgentRunner 循环、提示词系统、会话存储、现有插件、webui 现有模块。</p>
+</section>
+
+<section id="s5">
+<h2>5 · 本地运行依赖（含缺口）</h2>
+<div class="tblwrap"><table>
+<tr><th>依赖</th><th>现状</th><th>行动</th></tr>
+<tr><td>Python 3.13 + FastAPI/uvicorn/playwright</td><td><span class="chip ok">已声明</span></td><td>无</td></tr>
+<tr><td>numpy / Pillow</td><td><span class="chip ok">已声明</span></td><td>无</td></tr>
+<tr><td><strong>opencv-python-headless</strong></td><td><span class="chip warn">venv 有、pyproject 无</span></td><td>Phase 1 前置：补进 pyproject（待确认）</td></tr>
+<tr><td>onnxruntime（RapidOCR 底座）</td><td><span class="chip warn">venv 有、未声明</span></td><td>P1 随 kb 同款可选依赖处理</td></tr>
+<tr><td>torch（SAM 2 底座）</td><td><span class="chip warn">venv 有（CPU）、未声明、体积大</span></td><td><strong>不入 pyproject</strong>；P3 可选依赖独立引导</td></tr>
+<tr><td>Konva（前端画布）</td><td><span class="chip bad">无</span></td><td>CDN 或 vendor 单文件 ESM（无构建）</td></tr>
+<tr><td>SQLite</td><td><span class="chip ok">内置</span></td><td>无</td></tr>
+</table></div>
+</section>
+
+<section id="s6">
+<h2>6 · 云端 API 依赖</h2>
+<div class="tblwrap"><table>
+<tr><th>Provider</th><th>用途</th><th>接入</th></tr>
+<tr><td>现有 vision Provider（kimi/anthropic 等）</td><td>视觉理解（P1）</td><td>复用 <code>providers.py</code>，模型可配可切换</td></tr>
+<tr><td>通义万相 / OpenAI 图像</td><td>文生图（P1 沿用）、云端编辑/局部重绘（P4）</td><td>image-gen 插件模式：env Key + 回退策略</td></tr>
+<tr><td>RapidOCR 本地</td><td>OCR（P1）</td><td>已具备，本地零成本</td></tr>
+<tr><td>SAM 2 本地 / 云端分割</td><td>主体分割（P3）</td><td>本地性能测试不过则云端或轻量替代</td></tr>
+</table></div>
+<p>所有云端调用沿用现有 Provider 体系的超时/重试/错误分类/凭据防外送校验（审核 ③-1 已加固）。</p>
+</section>
+
+<section id="s7">
+<h2>7 · 潜在兼容性问题（必须拍板）</h2>
+<ol>
+<li><strong>前端技术栈冲突（最高优先级分歧）</strong>：任务书指定 React+TS+Konva 为 P0；Gantry 前端是纯 ESM 无构建体系，引入 React 等于引入 node 工具链与构建产物，违反「未经确认重构 Gantry」。<strong>建议</strong>：Phase 1–3 用原生 ESM + vendored Konva（Konva 与框架无关，画布能力够用）；React 仅在「新页面完全独立构建、作为静态产物挂载」前提下考虑。</li>
+<li><strong>OpenCV 依赖归属</strong>：见 §5。建议入 pyproject（headless、小体积）。</li>
+<li><strong>插件无 pip 依赖机制</strong>：不新造机制，沿用懒导入 + 可行动报错（kb 范式），Phase 5 再评估是否加 <code>requires</code>。</li>
+<li><strong>CPU-only 与 SAM 2</strong>：torch CPU 推理 SAM 2 大概率无法流畅（任务书已预警）。P3 前必须性能基准；备选：RapidSAM/轻量 onnx 分割、云端分割 Provider。</li>
+<li><strong>会话快照 ≠ 项目版本库</strong>：SnapshotStore 是任务回合级回滚（保留 50，按会话组织）；Image Agent 需要项目级版本树（source 只读、任意回退、禁止未经确认删除）——<strong>新写独立实现</strong>，只复用哈希/差异思路，不改造快照系统。</li>
+<li><strong>原图只读保护</strong>：引擎入口一律「读源图 → 复制到版本缓冲 → 在缓冲上操作」；<code>source/</code> 在引擎层拒绝写路径；「原图保护」测试直接进 CI。</li>
+<li><strong>确定性 vs 生成式操作分离</strong>：OpenCV/Pillow 操作必须同输入同输出（测试钉住）；云端生成式操作天然不确定，标记 <code>deterministic: false</code> 并在计划里显式声明。</li>
+<li><strong>中文文件名/路径</strong>：沿用现有 <code>[A-Za-z0-9._-]</code> 白名单与显式 utf-8 读写约定。</li>
+<li><strong>大图/极端比例</strong>：引擎设输入尺寸上限（超限先下采样预览、原尺寸后台处理）与超时策略，防单张图打爆内存。</li>
+</ol>
+</section>
+
+<section id="s8">
+<h2>8 · Phase 1 最小可行方案（待对齐后的实施骨架）</h2>
+<h3>模块边界</h3>
+<pre>image_engine/            # 独立包：纯函数，numpy/opencv/pillow，零 Gantry 依赖
+├── ops/                 # crop/resize/remove_bg/fill_holes/outline/color_replace/quantize
+├── mask.py              # Mask 统一表示（与源图同尺寸）
+└── compare.py           # 前后差异图
+
+plugins/image-agent/     # Gantry 插件（P0 起）
+├── plugin.json          # permissions: tools/api/files；config：上限/目录/保留数
+├── plugin.py            # setup：注册工具 + API + 项目库
+├── project.py           # 项目/版本库（source 只读、versions/vNNN、manifest.json）
+└── ops_protocol.py      # 操作协议 JSON 状态机
+                         # pending→running→completed/failed→awaiting_review→approved/rejected
+
+webui/image-agent.html   # 独立页面（vanilla ESM + vendor/konva），三语 i18n 复用
+webui/js/imageagent.js   # 页面逻辑：上传→预览→操作→对比→保存版本</pre>
+<h3>Phase 1 验收对照（任务书原文）</h3>
+<p>「上传一张图片，能够完成裁切、缩放、背景处理，并保存新版本」→ 最小链路：<strong>上传</strong>（复用 <code>/v1/uploads</code>）→ <strong>项目创建</strong>（source 落盘）→ <strong>三个引擎操作</strong>（按钮直调 + Agent 工具双入口）→ <strong>版本落盘</strong> <code>versions/v001.png</code> → <strong>原图/结果并排对比</strong>（Konva 或 CSS 叠加）→ <strong>导出下载</strong>。</p>
+<p><strong>明确不做</strong>（防过度设计）：不做 ComfyUI、不做 React 构建链、不做本地大模型、不改造 Agent 核心、P1 的 OCR/分割/云端编辑全部不进 Phase 1。</p>
+</section>
+
+<section id="s9">
+<h2>9 · 待双方对齐的决策清单（给 DSH 汇总用）</h2>
+<ol class="decisions">
+<li>前端：原生 ESM + Konva（本稿建议）还是 React 独立构建？（§7.1）</li>
+<li>OpenCV 是否入 <code>pyproject.toml</code> 正式依赖？（§7.2）</li>
+<li>项目库位置：工作区 <code>projects/</code> 还是 <code>data/image-agent-projects/</code>？（倾向工作区，天然随会话沙箱与快照体系走）</li>
+<li>UI 形态：独立页面（本稿建议）还是插件面板内嵌？（§4）</li>
+<li>图像操作双入口（UI 按钮直调 API vs Agent 工具）是否同时做——本稿建议同时做，按钮走 API 快路径，自然语言走 Agent 循环。</li>
+<li>Vision 分析（P1）是否先接现有 vision Provider 做结构化输出，不引入新模型？</li>
+</ol>
+</section>
+
+<footer class="doc">
+  本稿基于 2026-11-29 对 main（<code>91531de</code> / v0.12.0-beta.44）的代码调查；完整版存于仓库 <code>docs/IMAGE-AGENT-PHASE0.md</code>。进入 Phase 1 前请 DSH 汇总核对，双方一致后按任务书 §11 管理要求逐步实施。
+</footer>
+</div>

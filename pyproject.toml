@@ -27,6 +27,8 @@ dependencies = [
   "fpdf2>=2.8,<3",
   "Pillow>=10,<14",
   "numpy>=2,<3",
+  # Image Agent 引擎硬依赖（DSH 裁决 #2）：headless 纯 CPU，符合集成显卡环境约束
+  "opencv-python-headless>=4.10,<6",
 ]
 
 [project.optional-dependencies]
