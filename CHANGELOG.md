@@ -6,6 +6,17 @@
 ## [Unreleased]
 
 ### Added
+- 
+
+### Changed
+- 
+
+### Fixed
+- 
+
+## [0.12.0-beta.48] - 2026-11-30
+
+### Added
 - **新插件 `copilot-direct`（默认禁用）**：Copilot 直连通道——登录时抓 chat
   token（Playwright 一次性浏览器登录，token ~8h、refresh token 自动续期），
   之后聊天直接对 substrate.office.com 的 SignalR WebSocket 说话，**不开浏览器**。
@@ -19,7 +30,7 @@
 - 
 
 ### Fixed
-- 
+-
 
 ## [0.12.0-beta.47] - 2026-11-30
 
