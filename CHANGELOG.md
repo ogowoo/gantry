@@ -12,6 +12,17 @@
 - 
 
 ### Fixed
+- 
+
+## [0.12.0-beta.46] - 2026-11-30
+
+### Added
+- 
+
+### Changed
+- 
+
+### Fixed
 - **image-agent 合并漏提交引擎模块，发布流水线全红**（beta.45 发布事故）：
   `image_engine/io.py`（read_image/write_image）与 `image_engine/mask.py`
   （ensure_mask）从未入库——作者本机有未跟踪文件所以本地回归"全绿"，
