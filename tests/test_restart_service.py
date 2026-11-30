@@ -291,6 +291,8 @@ class StartScriptRetryTests(unittest.TestCase):
         spec.loader.exec_module(mod)
         tries = {"n": 0}
         mod.BIND_RETRY_DELAY = 0
+        # 本测试针对 run() 路径的重试逻辑：桩掉双栈 socket 预建（否则走 serve(sockets=)）
+        mod._loopback_sockets = lambda port: None
 
         class FakeServer:
             def run(self):
@@ -314,6 +316,7 @@ class StartScriptRetryTests(unittest.TestCase):
         spec.loader.exec_module(mod)
         mod.BIND_RETRY_DELAY = 0
         mod.BIND_RETRIES = 2
+        mod._loopback_sockets = lambda port: None
 
         class AlwaysFail:
             def run(self):
@@ -323,6 +326,38 @@ class StartScriptRetryTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
                 mod.serve()
+
+    def test_serve_uses_dual_stack_sockets_when_available(self):
+        """回环双栈路径：预建 socket 存在时走 server.serve(sockets=…) 并在退出后关闭。"""
+        import importlib.util, io, contextlib
+        spec = importlib.util.spec_from_file_location(
+            "cbp_start_mod3", str(Path(__file__).resolve().parent.parent / "start.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.BIND_RETRY_DELAY = 0
+
+        class FakeSock:
+            def __init__(self):
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        socks = [FakeSock(), FakeSock()]
+        mod._loopback_sockets = lambda port: socks
+        seen = {}
+
+        class FakeServer:
+            async def serve(self, sockets=None):
+                seen["sockets"] = sockets
+
+        mod.build_server = lambda: FakeServer()
+        with contextlib.redirect_stderr(io.StringIO()):
+            mod.serve()
+        self.assertEqual(seen.get("sockets"), socks,
+                         "预建的双栈 socket 必须传给 uvicorn serve()")
+        self.assertTrue(all(s.closed for s in socks),
+                        "serve 结束后必须关闭预建 socket（防泄漏）")
 
 
 if __name__ == "__main__":
