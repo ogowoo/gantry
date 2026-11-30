@@ -185,6 +185,38 @@ def ensure_api_token() -> None:
     os.environ["GANTRY_API_TOKEN"] = token
 
 
+def _loopback_sockets(port: int):
+    """预建回环监听 socket：IPv4 127.0.0.1 + IPv6 ::1（都只限本机）。
+
+    为什么需要 ::1：localhost 在 Windows 上优先解析 ::1；服务只绑 IPv4 时，
+    ::1 的 RST 在本机实测要 ~2 秒才返回（防火墙/IPv6 栈延迟拒绝），浏览器
+    每个新 TCP 连接都先白付这 2 秒——53 个资源的页面累积成"每次约 1 分钟"。
+    双栈监听后 ::1 直连毫秒级。仅当 host 配置为回环时启用；绑定失败（无 IPv6
+    协议栈的环境）静默退回仅 IPv4。
+    """
+    import socket
+
+    host = str(SERVER.get("host", "127.0.0.1"))
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        return None                                  # 非回环：交给 uvicorn 原逻辑
+    socks = []
+    s4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s4.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s4.bind(("127.0.0.1", port))
+    s4.listen(2048)
+    socks.append(s4)
+    try:
+        s6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        s6.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)  # 只收 ::1，不吃 IPv4-mapped
+        s6.bind(("::1", port))
+        s6.listen(2048)
+        socks.append(s6)
+    except OSError:
+        pass                                         # 无 IPv6：仅 IPv4 也能用
+    return socks
+
+
 def build_server() -> "uvicorn.Server":
     """构造 uvicorn Server 并把"置 should_exit"注入生命周期层。
 
@@ -215,8 +247,24 @@ def serve() -> None:
     log = logging.getLogger("gantry.start")
     for attempt in range(1, BIND_RETRIES + 1):
         server = build_server()
+        socks = None
         try:
-            server.run()
+            socks = _loopback_sockets(_port())
+        except OSError as exc:
+            if attempt >= BIND_RETRIES:
+                log.error("端口绑定失败（%s），已重试 %s 次，放弃。", exc, BIND_RETRIES)
+                raise
+            log.warning("端口暂不可用（%s），%.1fs 后重试 %s/%s（重启时的正常现象）",
+                        exc, BIND_RETRY_DELAY, attempt, BIND_RETRIES)
+            time.sleep(BIND_RETRY_DELAY)
+            continue
+        try:
+            if socks:
+                import asyncio as _asyncio
+
+                _asyncio.run(server.serve(sockets=socks))
+            else:
+                server.run()
             return
         except SystemExit as exc:              # uvicorn 绑定失败会 sys.exit(1)
             code = getattr(exc, "code", 1) or 1
@@ -232,6 +280,12 @@ def serve() -> None:
             log.warning("启动失败（%s），%.1fs 后重试 %s/%s", exc, BIND_RETRY_DELAY,
                         attempt, BIND_RETRIES)
             time.sleep(BIND_RETRY_DELAY)
+        finally:
+            for s in (socks or []):
+                try:
+                    s.close()
+                except OSError:
+                    pass
 
 
 # ── 托盘 ───────────────────────────────────────────────────────────────────
