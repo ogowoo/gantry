@@ -6,7 +6,14 @@
 ## [Unreleased]
 
 ### Added
-- 
+- **新插件 `copilot-direct`（默认禁用）**：Copilot 直连通道——登录时抓 chat
+  token（Playwright 一次性浏览器登录，token ~8h、refresh token 自动续期），
+  之后聊天直接对 substrate.office.com 的 SignalR WebSocket 说话，**不开浏览器**。
+  在 Gantry 自身 API 下挂 OpenAI 兼容端点（chat/completions + models + SSE
+  流式），注册为提供商 `cpdirect`（模型 ID `cpdirect/copilot`）。协议移植自
+  sums001/Windows-Copilot-API（MIT，私有协议，微软改动即失效）；面向个人版
+  copilot.com（MSA 账号）。可选依赖 curl_cffi（Chrome TLS 指纹）。面板含
+  登录/续期/登出按钮与状态展示；单账号串行回合（socket 不容忍并发）。
 
 ### Changed
 - 
