@@ -821,6 +821,18 @@ class AgentRunner(PromptMixin, ParseMixin, TextMixin):
                               + "\n".join(pending_now)
                               + "\n\n如果它与原任务无关，就按这条新要求直接执行；"
                                 "不要再用上一轮的说法回答。")
+                    # 跟进回合重申工作区锚点：长上下文里模型会忘记文件工具直接读写
+                    # 本地工作区（实测会话 task-mx2vh0gf：跟进时它声称"工作目录里
+                    # 没有项目文件/请重新映射工作区"，甚至臆造 /mnt/data 沙箱路径
+                    # 假装整顿过）。工作区规则在首轮系统提示里，跟进用户消息必须再钉一次。
+                    _ws = str(getattr(self.tools, "root", "") or "").strip()
+                    if _ws:
+                        prompt += (f"\n\n【工作区仍在】文件工具仍然直接读写这个本地目录里的"
+                                   f"真实文件：{_ws}。首轮【工作区文件打包】就是这个目录的"
+                                   "内容快照——不是只供审查的附件，要修改就 read_text 核对后"
+                                   "用 replace_text/apply_patch 等工具直接改；"
+                                   "这里没有 /mnt/data 或网页沙箱文件系统，"
+                                   "也不需要用户「映射」工作区。")
                     force_new = not chat_active
                     carrying_pending = True
                 else:

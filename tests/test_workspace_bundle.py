@@ -55,6 +55,18 @@ class BundleBuildTests(unittest.TestCase):
         self.assertFalse(stats["truncated"])
         self.assertIn("### 文件: a.txt", body, "每个文件带相对路径头")
 
+    def test_header_says_files_are_real_and_modifiable(self):
+        """打包头必须说清"这是工作目录里的真实文件、可用文件工具修改"。
+
+        实测事故（task-mx2vh0gf）：旧头只写"基于这份内容了解现状"，模型据此
+        判定打包内容"只能用于审查，不能冒充本地现有文件"，跟进时拒绝执行修改。"""
+        from gantry.workspace_bundle import build_workspace_bundle
+
+        body, _ = build_workspace_bundle(_mk_ws({"a.txt": "hello"}))
+        head = body.split("\n\n", 1)[0]
+        self.assertIn("真实文件", head)
+        self.assertIn("不是只供审查的附件", head)
+
     def test_missing_root_returns_empty(self):
         from gantry.workspace_bundle import build_workspace_bundle
 

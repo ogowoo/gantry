@@ -1,0 +1,42 @@
+{
+  "name": "copilot-direct",
+  "version": "0.1.0",
+  "description": "Copilot 直连通道：登录时抓 chat token，之后聊天直接对 substrate.office.com 的 SignalR WebSocket 说话——不开浏览器、延迟更低。协议移植自 sums001/Windows-Copilot-API（未公开私有协议，微软改动即失效，失效时回退浏览器通道）。面向个人版 copilot.com（MSA 账号）。依赖 curl_cffi（pip install curl_cffi）。模型 ID：cpdirect/copilot。",
+  "gantry": {
+    "entry": "plugin.py",
+    "permissions": [
+      "providers",
+      "api",
+      "ui"
+    ],
+    "contributes": {
+      "providers": [
+        "cpdirect"
+      ],
+      "api": [
+        "POST api/chat/completions",
+        "GET api/models",
+        "GET api/status",
+        "POST api/login",
+        "POST api/logout",
+        "POST api/refresh"
+      ],
+      "panels": [
+        "status"
+      ]
+    },
+    "config": {
+      "provider": "cpdirect",
+      "models": [
+        "copilot"
+      ],
+      "timeout_seconds": 600,
+      "idle_timeout_seconds": 90,
+      "channel": "msedge",
+      "proxy": "",
+      "self_port": 0
+    },
+    "default_enabled": false,
+    "allow_uninstall": true
+  }
+}

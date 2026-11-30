@@ -14,6 +14,75 @@
 ### Fixed
 - 
 
+## [0.12.0-beta.48] - 2026-11-30
+
+### Added
+- **新插件 `copilot-direct`（默认禁用）**：Copilot 直连通道——登录时抓 chat
+  token（Playwright 一次性浏览器登录，token ~8h、refresh token 自动续期），
+  之后聊天直接对 substrate.office.com 的 SignalR WebSocket 说话，**不开浏览器**。
+  在 Gantry 自身 API 下挂 OpenAI 兼容端点（chat/completions + models + SSE
+  流式），注册为提供商 `cpdirect`（模型 ID `cpdirect/copilot`）。协议移植自
+  sums001/Windows-Copilot-API（MIT，私有协议，微软改动即失效）；面向个人版
+  copilot.com（MSA 账号）。可选依赖 curl_cffi（Chrome TLS 指纹）。面板含
+  登录/续期/登出按钮与状态展示；单账号串行回合（socket 不容忍并发）。
+
+### Changed
+- 
+
+### Fixed
+-
+
+## [0.12.0-beta.47] - 2026-11-30
+
+### Added
+- 
+
+### Changed
+- 
+
+### Fixed
+-
+
+## [0.12.0-beta.46] - 2026-11-30
+
+### Added
+- 
+
+### Changed
+- 
+
+### Fixed
+- **发布打包清单漏 `image_engine/` 目录**（beta.45~47 隐性事故）：release.yml 的
+  `$required` 从未包含引擎目录——zip 更新的用户拿不到 image_engine/ops.py、
+  io.py、mask.py，image-agent 开箱即坏且 updater 不删旧条目无处报错。
+  清单补入；新增回归测试 test_release_staging：源码直接 import 的顶层目录
+  必须全部在打包清单里（防同类事故重演）。
+- **cv2 依赖从未声明，CI/干净安装全部缺 OpenCV**（beta.46 发布事故）：
+  image_engine 与 image-agent 全部基于 cv2，但 requirements.txt 与
+  requirements-lock.txt 都没有它——作者本机手工装过所以本地全绿，CI 装完
+  锁定依赖后跑测试一批 ModuleNotFoundError: No module named 'cv2'。
+  requirements.txt 补 `opencv-python-headless>=5.1,<6`（无 GUI 依赖，服务器/
+  runner 友好），lock 补 `opencv-python-headless==5.1.0.95` 全平台哈希。
+- **image-agent 合并漏提交引擎模块，发布流水线全红**（beta.45 发布事故）：
+  `image_engine/io.py`（read_image/write_image）与 `image_engine/mask.py`
+  （ensure_mask）从未入库——作者本机有未跟踪文件所以本地回归"全绿"，
+  CI/干净检出上 30 个测试报 ModuleNotFoundError。按调用点与测试语义补回两个
+  模块；同时修复：SAM2 未安装报错补"确认"指引、`image_crop/image_resize/
+  image_remove_bg` 补进 MUTATING_TOOLS（read-only 沙箱不再漏拦）、ui_refs
+  不变量扫描扩展到全部 webui/*.html（image-agent.html 独立页的 id 不再被
+  index.html 误判缺漏）。
+
+## [0.12.0-beta.45] - 2026-11-29
+
+### Added
+- 
+
+### Changed
+- 
+
+### Fixed
+-
+
 ## [0.12.0-beta.44] - 2026-11-27
 
 ### Added
@@ -23,6 +92,12 @@
 - 
 
 ### Fixed
+- **跟进回合丢失工作区认知**（会话 task-mx2vh0gf 实测）：首轮后模型忘记文件工具
+  直接读写本地工作区——跟进时声称"工作目录里没有项目文件/请重新映射工作区"，
+  甚至臆造 /mnt/data 沙箱路径假装整顿过。两处修：回合内【当前目标】分支追加
+  【工作区仍在】锚点（绝对路径 + 打包快照可改 + 没有网页沙箱）；工作区打包头
+  改写为"当前工作目录里真实文件的内容快照，不是只供审查的附件"。
+  回归测试：test_pending_guarantee、test_workspace_bundle。
 - **会话列表图标行溢出时出现"8+1"独苗**：`.listacts` 靠 flex-wrap 贪心换行，一行
   放不下时第二行只剩一个图标。现在 JS 探测换行，溢出即切 grid、按 ⌈n/2⌉ 列均分
   两行（保持行主序），ResizeObserver + resize 事件双触发。

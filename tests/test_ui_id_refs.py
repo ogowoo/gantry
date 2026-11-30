@@ -51,6 +51,17 @@ class CheckFunctionTests(unittest.TestCase):
         self.assertTrue(r["missing"][0]["lines"][0].endswith("globals.js:3"),
                         r["missing"][0]["lines"])
 
+    def test_second_page_ids_count(self):
+        """独立页（image-agent.html）里定义的 id 也算存在：
+        页面专属 JS（如 imageagent.js）只在自己的页面运行，
+        它引用的元素不该被 index.html 误判为缺漏（beta.45 发布曾因此挂掉）。"""
+        root = self._mk('<div id="a"></div>',
+                        "document.getElementById('toast');")
+        (root / "webui" / "image-agent.html").write_text(
+            '<div id="toast"></div>', encoding="utf-8")
+        r = check_ui_id_refs(root)
+        self.assertEqual(r["missing"], [])
+
 
 class RealCodeTests(unittest.TestCase):
     def test_current_webui_has_no_missing_refs(self):
