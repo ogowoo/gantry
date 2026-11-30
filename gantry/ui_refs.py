@@ -28,10 +28,12 @@ _ID_REF_QS = re.compile(r"querySelector(?:All)?\((?:'|\")#([A-Za-z0-9_-]+)(?:'|\
 
 
 def check_ui_id_refs(root: Path) -> dict:
-    """扫描 webui/ 下 index.html 与所有经典/模块 JS，返回引用完整性结果。
+    """扫描 webui/ 下所有 HTML 页面与经典/模块 JS，返回引用完整性结果。
 
     app.js 退役后逻辑分散在 `webui/*.js`（boot/i18n）与 `webui/js/*.js`（ES 模块 + globals），
     所以这里按"所有 JS 汇总"来判定：任一处定义的 id 都算存在，任一处引用缺失都算缺漏。
+    HTML 也不止 index.html：image-agent.html 这类独立页面的 id 同样算定义
+    （imageagent.js 只在该页面运行，它的引用不能被 index.html 误审判缺）。
     """
     root = Path(root)
     html_path = root / "webui" / "index.html"
@@ -42,10 +44,11 @@ def check_ui_id_refs(root: Path) -> dict:
     if not js_files:
         return {"skipped": True, "reason": "webui 下没有任何 JS"}
 
-    html = html_path.read_text(encoding="utf-8")
     defined: set[str] = set()
-    for m in _ID_DEF_HTML.finditer(html):
-        defined.add(m.group(1) or m.group(2))
+    for page in sorted((root / "webui").glob("*.html")):
+        html = page.read_text(encoding="utf-8")
+        for m in _ID_DEF_HTML.finditer(html):
+            defined.add(m.group(1) or m.group(2))
 
     refs: dict[str, list[str]] = {}
     for path in js_files:

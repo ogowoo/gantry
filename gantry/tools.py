@@ -204,6 +204,8 @@ MUTATING_TOOLS = {
     "self_write_text_b64", "self_append_text_b64", "self_replace_text",
     "copilot_file", "run_code", "teams_reply", "pa_import",
     "power_apps_generate", "power_apps_pack", "kb_add",
+    # image-agent 插件的写工具（产出新图片/掩码文件，read-only 档位必须拦）
+    "image_crop", "image_resize", "image_remove_bg",
 }
 
 APPROVAL_REQUIRED_TOOLS = ("delete_path", "outlook_send", "run_python")

@@ -12,7 +12,14 @@
 - 
 
 ### Fixed
-- 
+- **image-agent 合并漏提交引擎模块，发布流水线全红**（beta.45 发布事故）：
+  `image_engine/io.py`（read_image/write_image）与 `image_engine/mask.py`
+  （ensure_mask）从未入库——作者本机有未跟踪文件所以本地回归"全绿"，
+  CI/干净检出上 30 个测试报 ModuleNotFoundError。按调用点与测试语义补回两个
+  模块；同时修复：SAM2 未安装报错补"确认"指引、`image_crop/image_resize/
+  image_remove_bg` 补进 MUTATING_TOOLS（read-only 沙箱不再漏拦）、ui_refs
+  不变量扫描扩展到全部 webui/*.html（image-agent.html 独立页的 id 不再被
+  index.html 误判缺漏）。
 
 ## [0.12.0-beta.45] - 2026-11-29
 
