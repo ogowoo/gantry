@@ -41,6 +41,11 @@
 - 
 
 ### Fixed
+- **发布打包清单漏 `image_engine/` 目录**（beta.45~47 隐性事故）：release.yml 的
+  `$required` 从未包含引擎目录——zip 更新的用户拿不到 image_engine/ops.py、
+  io.py、mask.py，image-agent 开箱即坏且 updater 不删旧条目无处报错。
+  清单补入；新增回归测试 test_release_staging：源码直接 import 的顶层目录
+  必须全部在打包清单里（防同类事故重演）。
 - **cv2 依赖从未声明，CI/干净安装全部缺 OpenCV**（beta.46 发布事故）：
   image_engine 与 image-agent 全部基于 cv2，但 requirements.txt 与
   requirements-lock.txt 都没有它——作者本机手工装过所以本地全绿，CI 装完
