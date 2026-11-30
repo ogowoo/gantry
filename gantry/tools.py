@@ -204,7 +204,7 @@ MUTATING_TOOLS = {
     "self_write_text_b64", "self_append_text_b64", "self_replace_text",
     "copilot_file", "run_code", "teams_reply", "pa_import",
     "power_apps_generate", "power_apps_pack", "kb_add",
-    # image-agent 插件的写工具（产出新图片/掩码文件，read-only 档位必须拦）
+    # Image Agent（插件写工具）：读-写操作必须遵守 read-only 沙箱（P0-05 不变量）
     "image_crop", "image_resize", "image_remove_bg",
 }
 
