@@ -23,6 +23,12 @@
 - 
 
 ### Fixed
+- **cv2 依赖从未声明，CI/干净安装全部缺 OpenCV**（beta.46 发布事故）：
+  image_engine 与 image-agent 全部基于 cv2，但 requirements.txt 与
+  requirements-lock.txt 都没有它——作者本机手工装过所以本地全绿，CI 装完
+  锁定依赖后跑测试一批 ModuleNotFoundError: No module named 'cv2'。
+  requirements.txt 补 `opencv-python-headless>=5.1,<6`（无 GUI 依赖，服务器/
+  runner 友好），lock 补 `opencv-python-headless==5.1.0.95` 全平台哈希。
 - **image-agent 合并漏提交引擎模块，发布流水线全红**（beta.45 发布事故）：
   `image_engine/io.py`（read_image/write_image）与 `image_engine/mask.py`
   （ensure_mask）从未入库——作者本机有未跟踪文件所以本地回归"全绿"，
