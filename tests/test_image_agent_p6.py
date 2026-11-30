@@ -143,11 +143,16 @@ class DashScopeEditTests(_PluginCase):
         self.assertEqual(captured["alpha_sel"], 0, "OpenAI 语义：选中=透明")
 
     def test_dashscope_requires_key(self):
+        from unittest import mock
         ae = self.plugin.ai_edit
-        with self.assertRaises(ae.AiEditError) as cm:
-            asyncio.run(ae.ai_edit(_png(), np.zeros((60, 80), np.uint8), "x",
-                                   provider="dashscope", api_key=""))
-        self.assertIn("DASHSCOPE_API_KEY", str(cm.exception))
+        # 开发机环境里可能真配置了 DASHSCOPE_API_KEY：清掉才能命中缺 key 分支
+        # （否则走到尺寸/解码检查，与断言目标无关——审核 2026-11-30）
+        with mock.patch.dict("os.environ", {"DASHSCOPE_API_KEY": "",
+                                            "OPENAI_API_KEY": ""}):
+            with self.assertRaises(ae.AiEditError) as cm:
+                asyncio.run(ae.ai_edit(_png(), np.zeros((60, 80), np.uint8), "x",
+                                       provider="dashscope", api_key=""))
+            self.assertIn("DASHSCOPE_API_KEY", str(cm.exception))
 
 
 class Sam2ProviderTests(unittest.TestCase):

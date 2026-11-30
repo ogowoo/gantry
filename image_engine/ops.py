@@ -107,10 +107,9 @@ def remove_bg(img: np.ndarray, method: str = "border", tolerance: int = 16,
     if method == "color":
         if target_color is None:
             raise ValueError("method=color 需要 target_color（RGB 三元组，例如 [255,255,255]）")
-        try:
-            tc = np.array([int(v) for v in target_color[:3]], dtype=np.uint8)
-        except (TypeError, ValueError, IndexError) as exc:
-            raise ValueError("target_color 必须是 RGB 三元组数字") from exc
+        # target_color 文档语义是 RGB（planner 提示词/参数校验都按 [r,g,b] 下发），
+        # 图像是 BGR——必须经 _parse_color 换通道，否则红蓝互换（审核 2026-11-30）。
+        tc = np.array(_parse_color(target_color), dtype=np.uint8)
         lo = np.clip(tc.astype(int) - tolerance, 0, 255)
         hi = np.clip(tc.astype(int) + tolerance, 0, 255)
         bg_mask = cv2.inRange(bgr, lo, hi)

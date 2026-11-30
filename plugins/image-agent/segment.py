@@ -25,10 +25,11 @@ def _sam2_ready() -> tuple[bool, str]:
         import sam2  # noqa: F401
     except ImportError:
         return False, ("SAM 2 包未安装：pip install -e data/sam2/src/sam2-main"
-                       "（源码已随项目下载）")
+                       "（源码已随项目下载）；确认安装完成后再用 provider=sam2")
     if not _CKPT.is_file():
         return False, (f"SAM 2 checkpoint 缺失：{_CKPT}；从 "
-                       "huggingface.co/facebook/sam2-hiera-tiny 下载")
+                       "huggingface.co/facebook/sam2-hiera-tiny 下载；"
+                       "确认下载完成后再用 provider=sam2")
     return True, "SAM 2 tiny 就绪（CPU）"
 
 

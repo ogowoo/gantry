@@ -346,3 +346,47 @@ class ApiHandlerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExifNormalizationTests(unittest.TestCase):
+    """EXIF 方向归一化（审核 2026-11-30）：source 与 v001 必须同一像素网格。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ia_exif_"))
+        self.root = self.tmp / "ws"
+        self.root.mkdir()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_jpeg_orientation_6_normalized_at_ingest(self):
+        import io as _io
+        from PIL import Image
+
+        from image_engine.io import read_image
+
+        img = Image.new("RGB", (100, 60), (200, 100, 50))
+        exif = Image.Exif()
+        exif[0x0112] = 6                      # 浏览器按 EXIF 显示为 60x100
+        buf = _io.BytesIO()
+        img.save(buf, format="JPEG", exif=exif)
+        m = ia_project.create(self.root, "exif", "photo.jpg", buf.getvalue())
+        src = read_image(ia_project.source_path(self.root, m["id"]))
+        v001 = read_image(self.root / "projects" / m["id"] / "versions" / "v001.png")
+        self.assertEqual(src.shape[:2], (60, 100),
+                         "EXIF Orientation=6 应在入库时转正为 60x100")
+        self.assertEqual(src.shape[:2], v001.shape[:2],
+                         "source 与 v001 必须同一像素网格（mask 校验的前提）")
+
+    def test_jpeg_without_exif_untouched(self):
+        import io as _io
+        from PIL import Image
+
+        from image_engine.io import read_image
+
+        img = Image.new("RGB", (80, 40), (10, 20, 30))
+        buf = _io.BytesIO()
+        img.save(buf, format="JPEG")
+        m = ia_project.create(self.root, "plain", "p.jpg", buf.getvalue())
+        src = read_image(ia_project.source_path(self.root, m["id"]))
+        self.assertEqual(src.shape[:2], (40, 80))

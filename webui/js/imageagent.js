@@ -110,6 +110,13 @@ function iaToken() {
   } catch (e) { return ""; }
 }
 
+function tokq(sep) {
+  // /v1/* 在配置 api_token 时全部鉴权；图片 <img>/fetch 不带头，走 ?token= 查询
+  // 参数（与主界面 msgrender/liveview 同款）。sep 传 "?" 或 "&"。
+  const tk = iaToken();
+  return tk ? sep + "token=" + encodeURIComponent(tk) : "";
+}
+
 async function iaApi(path, opts = {}, _retried) {
   const o = Object.assign({}, opts);
   o.headers = Object.assign({}, o.headers || {});
@@ -176,6 +183,9 @@ async function loadProjects(selectId) {
 async function selectProject(id, keepView) {
   iaState.current = id;
   if (!keepView) iaState.viewVersion = null;
+  // 项目切换必须清掉上一个项目的选区状态：mask 画布是源图尺寸、按项目保存，
+  // 不清会把 A 的选区画进 B（尺寸恰好相同时静默错、不同时保存 400）（审核 2026-11-30）。
+  _resetMaskState();
   try {
     iaState.detail = (await iaApi("project-detail?id=" + encodeURIComponent(id))).project;
   } catch (e) { iaToast(tr("failed") + ": " + e.detail, true); return; }
@@ -275,7 +285,7 @@ $("exportBtn").onclick = async () => {
     });
     const link = $("expLink");
     link.href = "/v1/plugins/image-agent/api/project?id=" + encodeURIComponent(iaState.current)
-      + "&which=export:" + encodeURIComponent(r.export.filename);
+      + "&which=export:" + encodeURIComponent(r.export.filename) + tokq("&");
     link.download = r.export.filename;
     link.click();
     iaToast(tr("exported", { f: r.export.filename }));
@@ -284,11 +294,13 @@ $("exportBtn").onclick = async () => {
 
 /* ── Konva 画布 ── */
 let stage = null;
+let _objUrls = [];
 async function loadImg(url) {
   const r = await fetch(url);
   if (!r.ok) throw new Error("HTTP " + r.status);
   const blob = await r.blob();
   const objectUrl = URL.createObjectURL(blob);
+  _objUrls.push(objectUrl);
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve({ img, objectUrl });
@@ -297,15 +309,24 @@ async function loadImg(url) {
   });
 }
 
+function _teardownStage() {
+  // 每次重绘前销毁旧舞台并回收全部 blob URL——画笔拖拽曾每次新建 Stage、
+  // 旧对象只增不减（审核 2026-11-30）。
+  if (stage) { stage.destroy(); stage = null; }
+  _objUrls.forEach(u => { try { URL.revokeObjectURL(u); } catch (e) {} });
+  _objUrls = [];
+}
+
 function iaEsc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 
 async function draw() {
   const box = $("canvasBox");
+  _teardownStage();
   box.querySelectorAll("canvas").forEach(c => c.remove());
   if (!iaState.current) { box.innerHTML = `<div class="hint">${iaEsc(tr("noproj"))}</div>`; stage = null; return; }
   const cur = iaState.viewVersion || iaState.detail.current_version;
-  const srcUrl = "/v1/plugins/image-agent/api/project?id=" + encodeURIComponent(iaState.current) + "&which=source&t=" + Date.now();
-  const curUrl = "/v1/plugins/image-agent/api/project?id=" + encodeURIComponent(iaState.current) + "&which=" + cur + "&t=" + Date.now();
+  const srcUrl = "/v1/plugins/image-agent/api/project?id=" + encodeURIComponent(iaState.current) + "&which=source&t=" + Date.now() + tokq("&");
+  const curUrl = "/v1/plugins/image-agent/api/project?id=" + encodeURIComponent(iaState.current) + "&which=" + cur + "&t=" + Date.now() + tokq("&");
   let src, curImg;
   try {
     [src, curImg] = await Promise.all([loadImg(srcUrl), loadImg(curUrl)]);
@@ -333,17 +354,20 @@ async function draw() {
       image: img, x: dx + (halfW - img.width * s) / 2, y: (H - img.height * s) / 2,
       width: img.width * s, height: img.height * s,
     });
-    layer.add(place(src.img, 0));
+    const srcNode = place(src.img, 0);
+    layer.add(srcNode);
     const curNode = place(curImg.img, halfW);
     layer.add(curNode);
-    // Phase 3：mask 红色半透明叠加 + 画笔（并排模式的当前图上编辑）
+    // Phase 3：mask 红色半透明叠加 + 画笔。**绑在源图节点上**——mask 画布始终
+    // 是源图尺寸（后端按源图校验），显示版本经过裁切后坐标不再一一对应，
+    // 绑在版本节点上会把画笔映射到错误区域（审核 2026-11-30）。
     if (iaState.maskOn && iaState.maskCanvas) {
       const tint = new Konva.Image({
-        image: _maskTintCanvas(), x: curNode.x(), y: curNode.y(),
-        width: curNode.width(), height: curNode.height(), listening: false,
+        image: _maskTintCanvas(), x: srcNode.x(), y: srcNode.y(),
+        width: srcNode.width(), height: srcNode.height(), listening: false,
       });
       layer.add(tint);
-      _bindBrush(stage, curNode, curNode.width(), curNode.height());
+      _bindBrush(stage, srcNode, tint);
     }
     const lbl = (t, dx) => new Konva.Text({
       text: t, x: dx + 10, y: 8, fontSize: 12,
@@ -413,6 +437,16 @@ $("modeOver").onclick = () => { iaState.mode = "overlay"; draw(); };
 $("showDiff").onclick = () => { iaState.mode = "diff"; draw(); };
 window.addEventListener("resize", () => { if (stage) draw(); });
 
+function _resetMaskState() {
+  iaState.maskOn = false;
+  iaState.maskCanvas = null;
+  iaState.maskSrcW = 0; iaState.maskSrcH = 0;
+  iaState.maskHistory = []; iaState.maskFuture = [];
+  iaState.painting = false; iaState.lastPt = null;
+  const t = $("maskToggle");
+  if (t) t.classList.remove("btn");
+}
+
 /* ── Phase 3：Mask 编辑器 ── */
 function _maskCtx() {
   if (!iaState.maskCanvas) return null;
@@ -421,14 +455,33 @@ function _maskCtx() {
 function _pushMaskHistory() {
   const ctx = _maskCtx();
   if (!ctx) return;
-  iaState.maskHistory.push(ctx.getImageData(0, 0, iaState.maskCanvas.width, iaState.maskCanvas.height));
-  if (iaState.maskHistory.length > 20) iaState.maskHistory.shift();
+  // 紧凑快照：单通道 Uint8（1 字节/像素）而不是 RGBA ImageData（4 字节/像素）——
+  // 25MP 上限下 20 张 RGBA 快照 ≈ 2GB，单通道 ×12 张 ≈ 300MB 封顶（审核 2026-11-30）。
+  const img = ctx.getImageData(0, 0, iaState.maskCanvas.width, iaState.maskCanvas.height);
+  const compact = new Uint8ClampedArray(iaState.maskCanvas.width * iaState.maskCanvas.height);
+  for (let i = 0, j = 0; i < img.data.length; i += 4, j++) compact[j] = img.data[i];
+  iaState.maskHistory.push({ w: iaState.maskCanvas.width, h: iaState.maskCanvas.height, data: compact });
+  if (iaState.maskHistory.length > 12) iaState.maskHistory.shift();
   iaState.maskFuture = [];
 }
-function _restoreMask(imgData) {
+function _snapshotMask() {
+  // 当前状态 → 紧凑快照（undo 的 future / redo 的 history 共用）
   const ctx = _maskCtx();
-  if (!ctx) return;
-  ctx.putImageData(imgData, 0, 0);
+  if (!ctx) return null;
+  const img = ctx.getImageData(0, 0, iaState.maskCanvas.width, iaState.maskCanvas.height);
+  const compact = new Uint8ClampedArray(iaState.maskCanvas.width * iaState.maskCanvas.height);
+  for (let i = 0, j = 0; i < img.data.length; i += 4, j++) compact[j] = img.data[i];
+  return { w: iaState.maskCanvas.width, h: iaState.maskCanvas.height, data: compact };
+}
+function _restoreMask(snap) {
+  const ctx = _maskCtx();
+  if (!ctx || !snap) return;
+  const img = ctx.createImageData(snap.w, snap.h);
+  for (let i = 0, j = 0; i < img.data.length; i += 4, j++) {
+    const v = snap.data[j];
+    img.data[i] = v; img.data[i + 1] = v; img.data[i + 2] = v; img.data[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
   draw();
 }
 function _maskTintCanvas() {
@@ -453,7 +506,7 @@ async function loadMaskIntoCanvas(srcW, srcH) {
   iaState.maskHistory = []; iaState.maskFuture = [];
   try {
     const { img } = await loadImg("/v1/plugins/image-agent/api/mask?id="
-      + encodeURIComponent(iaState.current) + "&t=" + Date.now());
+      + encodeURIComponent(iaState.current) + "&t=" + Date.now() + tokq("&"));
     _maskCtx().drawImage(img, 0, 0, srcW, srcH);
   } catch (e) { /* 404=还没有选区，空画布即可 */ }
 }
@@ -465,8 +518,10 @@ async function saveMask() {
     body: JSON.stringify({ id: iaState.current, data_b64: dataUrl.split(",")[1] || "" }),
   });
 }
-function _bindBrush(s, node, dispW, dispH) {
-  // 在 stage 上绑定画笔：坐标换算到源图像素；仅 maskOn 时生效
+function _bindBrush(s, node, tintNode) {
+  // 在 stage 上绑定画笔：坐标换算到源图像素；仅 maskOn 时生效。
+  // 拖拽期间只重建 tint 图层（增量），**不再整页重绘**——曾每次 mousemove
+  // 都销毁重建 Stage + 重新拉两张全分辨率图（审核 2026-11-30）。
   const toSrc = (pos) => {
     const sc = node.width() / iaState.maskSrcW;
     return { x: (pos.x - node.x()) / sc, y: (pos.y - node.y()) / sc };
@@ -487,17 +542,25 @@ function _bindBrush(s, node, dispW, dispH) {
     }
     iaState.lastPt = p;
   };
+  const refreshTint = () => {
+    if (tintNode && tintNode.getLayer()) {
+      tintNode.image(_maskTintCanvas());
+      tintNode.getLayer().batchDraw();
+    } else if (s) {
+      s.batchDraw();
+    }
+  };
   s.on("mousedown touchstart", (e) => {
     if (!iaState.maskOn || e.target !== node) return;
     iaState.painting = true; iaState.lastPt = null;
     _pushMaskHistory();
     paint(s.getPointerPosition(), true);
-    draw();
+    refreshTint();
   });
   s.on("mousemove touchmove", () => {
     if (!iaState.painting) return;
     paint(s.getPointerPosition(), false);
-    draw();
+    refreshTint();
   });
   s.on("mouseup touchend mouseleave", () => { iaState.painting = false; iaState.lastPt = null; });
 }
@@ -510,7 +573,7 @@ $("maskToggle").onclick = async () => {
     // 源图尺寸：从 detail 拿不到像素尺寸，用 v001 图加载后取
     try {
       const { img } = await loadImg("/v1/plugins/image-agent/api/project?id="
-        + encodeURIComponent(iaState.current) + "&which=source&t=" + Date.now());
+        + encodeURIComponent(iaState.current) + "&which=source&t=" + Date.now() + tokq("&"));
       await loadMaskIntoCanvas(img.naturalWidth, img.naturalHeight);
     } catch (e) { iaToast(tr("failed") + ": " + e.message, true); return; }
   }
@@ -527,9 +590,11 @@ $("aiSegment").onclick = async () => {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    if (!iaState.maskOn) { $("maskToggle").onclick(); return; }
-    await loadMaskIntoCanvas(iaState.maskSrcW || r.mask.width, iaState.maskSrcH || r.mask.height);
+    // 一律用服务端返回的 mask 尺寸重建画布：旧实现优先取 iaState.maskSrcW/H，
+    // 项目切换后是上一个项目的尺寸，选区错位/保存 400（审核 2026-11-30）。
+    await loadMaskIntoCanvas(r.mask.width, r.mask.height);
     iaState.maskOn = true;
+    $("maskToggle").classList.add("btn");
     iaToast(tr("masksegok") + `（${Math.round(r.mask.fg_ratio * 100)}%）`);
     draw();
   } catch (e) { iaToast(tr("failed") + ": " + (e.detail || e.message), true); }
@@ -539,14 +604,12 @@ $("brushErase").onclick = () => { iaState.brushMode = "erase"; };
 $("brushSize").oninput = () => { iaState.brushSize = +$("brushSize").value; };
 $("maskUndo").onclick = () => {
   if (!iaState.maskHistory.length) return;
-  const ctx = _maskCtx();
-  iaState.maskFuture.push(ctx.getImageData(0, 0, iaState.maskCanvas.width, iaState.maskCanvas.height));
+  iaState.maskFuture.push(_snapshotMask());
   _restoreMask(iaState.maskHistory.pop());
 };
 $("maskRedo").onclick = () => {
   if (!iaState.maskFuture.length) return;
-  const ctx = _maskCtx();
-  iaState.maskHistory.push(ctx.getImageData(0, 0, iaState.maskCanvas.width, iaState.maskCanvas.height));
+  iaState.maskHistory.push(_snapshotMask());
   _restoreMask(iaState.maskFuture.pop());
 };
 document.addEventListener("keydown", (e) => {

@@ -90,11 +90,12 @@ class RemoveBgTests(unittest.TestCase):
         self.assertEqual(mask[1, 1], 0, "角落背景必须被移除")
 
     def test_color_method(self):
-        # BGR 空间：全图红色 (0,0,255)，中心绿色 (0,255,0)；target=红色 → 移除外圈
+        # RGB 语义：全图红色（RGB [255,0,0] = BGR (0,0,255)），中心绿色
+        # （RGB [0,255,0] = BGR (0,255,0)）；target=[255,0,0] 应移除红色外圈
         img = np.full((40, 40, 3), (0, 0, 255), np.uint8)
         img[10:30, 10:30] = (0, 255, 0)
         rgba, mask = remove_bg(img, method="color", tolerance=10,
-                               target_color=(0, 0, 255))
+                               target_color=[255, 0, 0])
         self.assertEqual(mask[5, 5], 0, "目标色区域移除")
         self.assertEqual(mask[20, 20], 255, "非目标色保留")
 
@@ -117,7 +118,7 @@ class MaskTests(unittest.TestCase):
     def test_mask_size_mismatch_raises(self):
         with self.assertRaises(ValueError) as cm:
             ensure_mask(np.zeros((8, 8), np.uint8), (16, 16))
-        self.assertIn("尺寸必须与源图一致", str(cm.exception))
+        self.assertIn("不一致", str(cm.exception))
 
     def test_apply_mask_keeps_and_zeros(self):
         img = _img(8, 8)
@@ -176,7 +177,7 @@ class IoTests(unittest.TestCase):
         f.write_bytes(b"nope")
         with self.assertRaises(ValueError) as cm:
             read_image(f)
-        self.assertIn("不支持的图片格式", str(cm.exception))
+        self.assertIn("无法解码图片", str(cm.exception))
 
 
 class NoGantryImportTests(unittest.TestCase):

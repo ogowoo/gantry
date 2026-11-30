@@ -111,15 +111,32 @@ def validate_analysis(data: Any, width: int, height: int) -> dict:
             "notes": str(data.get("notes") or "")[:300]}
 
 
-def _default_complete_fn():
-    """从 bridge.PROVIDERS 找第一个 vision provider，返回 complete_fn。"""
+async def _default_complete_fn():
+    """从 bridge.PROVIDERS 找第一个**可用**的 vision provider，返回 (complete_fn, model_id)。
+
+    可用 = vision 标志 + 真拿得到 Key（OAuth 刷新是阻塞调用，放线程里做——
+    事件循环审计 AUD-P1-15）+ models[0] 非空。旧实现把 **provider 名**当模型
+    ID 下发（ApiProvider 没有 default_model 属性），且不查 Key：第一个没配
+    Key 的预设会挡住后面可用的 provider（审核 2026-11-30）。
+    """
+    import asyncio
     from gantry import bridge as _b
-    for name, prov in (_b.PROVIDERS or {}).items():
-        if getattr(prov, "vision", False):
-            model = getattr(prov, "default_model", "") or ""
-            async def _fn(m: str, messages: list) -> str:
-                return await prov.complete(m or model, messages)
-            return _fn, name
+    for _name, prov in (_b.PROVIDERS or {}).items():
+        if not getattr(prov, "vision", False):
+            continue
+        try:
+            key = await asyncio.to_thread(prov.current_api_key)
+        except Exception:
+            key = ""
+        if not key:
+            continue
+        models = list(getattr(prov, "models", None) or [])
+        model = models[0] if models else str(getattr(prov, "default_model", "") or "")
+        if not model:
+            continue
+        async def _fn(m: str, messages: list) -> str:
+            return await prov.complete(m or model, messages)
+        return _fn, model
     raise ValueError("没有可用的 vision Provider（请在 config providers 里配置支持图片的模型）")
 
 
@@ -136,8 +153,8 @@ async def analyze(image_b64: str, width: int, height: int, *,
         fn = complete_fn
         used_model = model
         if fn is None:
-            fn, default_name = _default_complete_fn()
-            used_model = model or default_name
+            fn, default_model = await _default_complete_fn()
+            used_model = model or default_model
         prompt = (_ANALYSIS_PROMPT +
                   f"\n图片真实尺寸：{width}x{height}（width/height 字段请填这个值）")
         last_err = ""

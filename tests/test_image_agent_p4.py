@@ -55,11 +55,16 @@ class AiEditProviderTests(unittest.TestCase):
         ps = {p["name"]: p for p in ai_edit.providers()}
         self.assertIn("openai", ps)
         self.assertIn("dashscope", ps)
-        # dashscope 已实装（inpainting 异步任务）：无 key 时给可行动的缺 key 提示
-        with self.assertRaises(ai_edit.AiEditError) as cm:
-            asyncio.run(ai_edit.ai_edit(b"x", np.zeros((4, 4), np.uint8), "p",
-                                        provider="dashscope", api_key=""))
-        self.assertIn("DASHSCOPE_API_KEY", str(cm.exception))
+        # dashscope 已实装（inpainting 异步任务）：无 key 时给可行动的缺 key 提示。
+        # 开发机环境里可能真配置了 DASHSCOPE_API_KEY——测试必须清掉，否则走到
+        # 解码环节报"源图解码失败"，与断言目标无关（审核 2026-11-30）。
+        from unittest import mock
+        with mock.patch.dict("os.environ", {"DASHSCOPE_API_KEY": "",
+                                            "OPENAI_API_KEY": ""}):
+            with self.assertRaises(ai_edit.AiEditError) as cm:
+                asyncio.run(ai_edit.ai_edit(b"x", np.zeros((4, 4), np.uint8), "p",
+                                            provider="dashscope", api_key=""))
+            self.assertIn("DASHSCOPE_API_KEY", str(cm.exception))
         # 未知 provider 仍可行动
         with self.assertRaises(ai_edit.AiEditError) as cm2:
             asyncio.run(ai_edit.ai_edit(b"x", np.zeros((4, 4), np.uint8), "p",

@@ -25,6 +25,11 @@ _ID_DEF_JS_ASSIGN = re.compile(r"\.id\s*=\s*['\"]([A-Za-z0-9_-]+)['\"]")
 _ID_DEF_JS_HTML = re.compile(r"\bid=\"([A-Za-z0-9_-]+)\"|\bid='([A-Za-z0-9_-]+)'")
 _ID_REF_GET = re.compile(r"getElementById\((?:'|\")([A-Za-z0-9_-]+)(?:'|\")\)")
 _ID_REF_QS = re.compile(r"querySelector(?:All)?\((?:'|\")#([A-Za-z0-9_-]+)(?:'|\")\)")
+# 页面私有 getElementById 辅助（如 image-agent 页的 const $ = id => getElementById(id)）：
+# $('back') 这类引用同样必须落在真实 HTML 里——2026-11-30 的事故正是
+# back 按钮只有 data-act 没有 id，$('back') 在模块求值期抛 TypeError，
+# 整页初始化静默死掉，而旧检查器看不见 $() 引用。
+_ID_REF_HELPER = re.compile(r"\$\(\s*['\"]([A-Za-z0-9_-]+)['\"]\s*\)")
 
 
 def check_ui_id_refs(root: Path) -> dict:
@@ -56,7 +61,7 @@ def check_ui_id_refs(root: Path) -> dict:
         for m in _ID_DEF_JS_HTML.finditer(js):
             defined.add(m.group(1) or m.group(2))
         defined |= set(_ID_DEF_JS_ASSIGN.findall(js))
-        for regex in (_ID_REF_GET, _ID_REF_QS):
+        for regex in (_ID_REF_GET, _ID_REF_QS, _ID_REF_HELPER):
             for m in regex.finditer(js):
                 line = js[:m.start()].count("\n") + 1
                 refs.setdefault(m.group(1), []).append(f"webui/{label}:{line}")

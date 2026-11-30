@@ -97,8 +97,13 @@ async def make_plan(root: Path, project_id: str, task_text: str, *,
                     vision_fn: Callable[..., Awaitable[dict]] | None = None,
                     llm_fn: Callable[[str, list], Awaitable[str]] | None = None,
                     model: str = "",
+                    vision_model: str = "",
                     max_retries: int = 2) -> dict:
-    """生成计划并落盘（awaiting_review）。vision 失败不阻断（analysis=None 继续）。"""
+    """生成计划并落盘（awaiting_review）。vision 失败不阻断（analysis=None 继续）。
+
+    model=文本规划模型（裸 ID，不带 provider 前缀）；vision_model=视觉分析模型——
+    两者分开：旧实现把 planner_model 前缀串同时喂给 vision 与 llm（审核 2026-11-30）。
+    """
     ep, ops, _proj = _modules()
     import base64 as _b64
 
@@ -116,7 +121,7 @@ async def make_plan(root: Path, project_id: str, task_text: str, *,
         try:
             with open(src, "rb") as f:
                 b64 = _b64.b64encode(f.read()).decode()
-            vr = await vision_fn(b64, w, h, model=model)
+            vr = await vision_fn(b64, w, h, model=vision_model)
             if isinstance(vr, dict) and vr.get("ok"):
                 analysis = vr.get("analysis")
         except Exception:
@@ -184,9 +189,13 @@ async def approve(root: Path, project_id: str, *,
             if st["op"] == "note":
                 st["status"] = "done"
                 continue
+            # 版本链：第 1 步读 current_version 的版本文件（v001 也有实体文件），
+            # 之后每步读**上一步产出的版本**——旧实现每步都传原始 source_file，
+            # 多步计划等于各步独立作用于原图（审核 2026-11-30 实测 v003 尺寸错）。
+            step_src = _proj.version_path(root, project_id, version)
             rec = ops.execute(
                 root, project_id, st["op"], st["params"], engine_fn(st["op"]),
-                save_version_fn, source_file=source_file,
+                save_version_fn, source_file=step_src,
                 input_version=version, project_dir=pdir)
             version = str((rec.get("result") or {}).get("version") or version)
             st["status"] = "done"

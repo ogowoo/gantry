@@ -41,6 +41,9 @@ def validate_op_params(op: str, parameters: dict | None) -> dict:
     op = str(op or "")
     if op not in VALID_OPS:
         raise ValueError(f"不支持的图像操作 {op!r}；支持 {list(VALID_OPS)}")
+    if parameters is not None and not isinstance(parameters, dict):
+        # 真值非 dict（列表等）以前在 dict() 处抛 TypeError 漏成 500（审核 2026-11-30）
+        raise ValueError(f"参数必须是 JSON 对象（收到 {type(parameters).__name__}）")
     p = dict(parameters or {})
     problems: list[str] = []
 

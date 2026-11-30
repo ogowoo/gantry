@@ -84,9 +84,19 @@ def _cfg(ctx: Any) -> dict[str, Any]:
 
 
 def _server_port(cfg: dict[str, Any]) -> int:
-    """Gantry 自身端口：插件配置可覆盖，默认读 config.json 的 server.port。"""
+    """Gantry 自身端口：插件配置可覆盖，默认镜像 start.py 的优先级——
+    GANTRY_PORT/CBP_PORT 环境变量 > config.json server.port > 8765。
+    （serve --port N 走 GANTRY_PORT：旧实现只读 config，provider base_url
+    会指错端口，每回合连接拒绝——审核 2026-11-30。）"""
     if int(cfg.get("self_port") or 0) > 0:
         return int(cfg["self_port"])
+    try:
+        from gantry.brand import env
+        env_port = env("PORT")
+        if env_port:
+            return int(env_port)
+    except Exception:                          # noqa: BLE001
+        pass
     try:
         conf = json.loads((_ROOT / "config.json").read_text(encoding="utf-8"))
         return int((conf.get("server") or {}).get("port") or 8765)
@@ -173,17 +183,17 @@ def _err_status(exc: Exception) -> tuple[int, str, str]:
     if isinstance(exc, sess.AuthRequired):
         return 401, "auth_required", str(exc)
     if isinstance(exc, transport.AuthExpired):
-        return 401, "auth_expired", f"登录态被服务端拒绝且续期失败：{exc}；请到插件面板重新登录"
+        return 401, "auth_expired", f"登录态被服务端拒绝且续期失败：{transport.redact(str(exc))}；请到插件面板重新登录"
     if isinstance(exc, transport.ClearanceRequired):
-        return 429, "clearance_required", str(exc)
+        return 429, "clearance_required", transport.redact(str(exc))
     if isinstance(exc, transport.TransportError):
-        return 502, "upstream_error", str(exc)
-    return 500, "internal_error", f"{type(exc).__name__}: {exc}"
+        return 502, "upstream_error", transport.redact(str(exc))
+    return 500, "internal_error", f"{type(exc).__name__}: {transport.redact(str(exc))}"
 
 
 def _record(ok: bool, latency_ms: int, error: str = "") -> None:
     _LAST.update({"at": time.time(), "ok": ok, "latency_ms": latency_ms,
-                  "error": error})
+                  "error": transport.redact(error)})
 
 
 async def _api_chat(request):
@@ -210,9 +220,9 @@ async def _api_chat(request):
 
     if _TURN_LOCK is None:
         _TURN_LOCK = asyncio.Lock()
-    # 单账号串行：Copilot 的 chat socket 不容忍同进程并发会话（WCA 实测 8 并发 502）
-    async with _TURN_LOCK:
-        if not want_stream:
+    if not want_stream:
+        # 单账号串行：Copilot 的 chat socket 不容忍同进程并发会话（WCA 实测 8 并发 502）
+        async with _TURN_LOCK:
             try:
                 text, ms = await asyncio.to_thread(_run_turn, prompt, cfg)
             except Exception as exc:                 # noqa: BLE001
@@ -222,42 +232,58 @@ async def _api_chat(request):
             _record(True, ms)
             return shim.openai_response(model, text)
 
-        # ── SSE：线程推增量进队列，async 生成器转发 ──
-        async def gen():
-            loop = asyncio.get_running_loop()
-            q: asyncio.Queue = asyncio.Queue()
+    # ── SSE：线程推增量进队列，async 生成器转发 ──
+    async def gen():
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue = asyncio.Queue()
 
-            def worker():
-                t0 = time.monotonic()
-                try:
-                    _run_turn_stream(prompt, cfg,
-                                     lambda p: loop.call_soon_threadsafe(
-                                         q.put_nowait, ("chunk", p)))
-                    _record(True, int((time.monotonic() - t0) * 1000))
-                    loop.call_soon_threadsafe(q.put_nowait, ("done", None))
-                except Exception as exc:             # noqa: BLE001
-                    _record(False, 0, str(exc)[:300])
-                    loop.call_soon_threadsafe(q.put_nowait, ("err", exc))
+        # 串行锁必须罩住**整个流式生命周期**（worker 启动到 socket 关闭），
+        # 不能在外层 async with 里拿——那会在返回 StreamingResponse 时就释放，
+        # 两个 stream 请求会同时开两个 chat socket（审核 2026-11-30）。
+        await _TURN_LOCK.acquire()
+        released = False
 
-            threading.Thread(target=worker, daemon=True,
-                             name="copilot-direct-turn").start()
-            chunk_id = f"chatcmpl-cpdirect{int(time.time())}"
-            yield shim.sse_chunk(model, content=None, chunk_id=chunk_id)
-            while True:
-                kind, val = await q.get()
-                if kind == "chunk":
-                    yield shim.sse_chunk(model, content=val, chunk_id=chunk_id)
-                elif kind == "err":
-                    # 流已开始，没法再改状态码：把错误作为正文尾巴交给调用方
-                    yield shim.sse_chunk(model, content=f"\n\n[直连通道错误] {val}",
-                                         chunk_id=chunk_id)
-                    break
-                else:
-                    break
-            yield shim.sse_chunk(model, finish="stop", chunk_id=chunk_id)
-            yield shim.SSE_DONE
+        def release():
+            nonlocal released
+            if not released:
+                released = True
+                loop.call_soon_threadsafe(_TURN_LOCK.release)
 
-        return StreamingResponse(gen(), media_type="text/event-stream")
+        def worker():
+            t0 = time.monotonic()
+            try:
+                _run_turn_stream(prompt, cfg,
+                                 lambda p: loop.call_soon_threadsafe(
+                                     q.put_nowait, ("chunk", p)))
+                _record(True, int((time.monotonic() - t0) * 1000))
+                loop.call_soon_threadsafe(q.put_nowait, ("done", None))
+            except Exception as exc:             # noqa: BLE001
+                _record(False, 0, str(exc)[:300])
+                loop.call_soon_threadsafe(q.put_nowait, ("err", exc))
+            finally:
+                release()
+
+        threading.Thread(target=worker, daemon=True,
+                         name="copilot-direct-turn").start()
+        chunk_id = f"chatcmpl-cpdirect{int(time.time())}"
+        yield shim.sse_chunk(model, content=None, chunk_id=chunk_id)
+        while True:
+            kind, val = await q.get()
+            if kind == "chunk":
+                yield shim.sse_chunk(model, content=val, chunk_id=chunk_id)
+            elif kind == "err":
+                # 流已开始，没法再改状态码：把错误作为正文尾巴交给调用方
+                yield shim.sse_chunk(model, content=f"\n\n[直连通道错误] {val}",
+                                     chunk_id=chunk_id)
+                break
+            else:
+                break
+        yield shim.sse_chunk(model, finish="stop", chunk_id=chunk_id)
+        yield shim.SSE_DONE
+        # 锁由 worker 完成（socket 真正关闭）时释放：客户端提前断开时 worker
+        # 仍持有 socket，此时放锁会让下一回合与其并发——保持「排队」语义。
+
+    return StreamingResponse(gen(), media_type="text/event-stream")
 
 
 async def _api_models(_request=None):

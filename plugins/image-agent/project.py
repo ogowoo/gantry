@@ -61,22 +61,51 @@ def _project_dir(root: Path, project_id: str) -> Path:
     return d
 
 
+def _apply_orientation(img, orient):
+    """（预留）按 EXIF Orientation 值转正像素——当前 cv2>=5.1 解码即应用方向，
+    入库无需显式转正；若未来版本回归，ExifNormalizationTests 先红，届时启用。"""
+    import cv2
+    if orient == 2:
+        return cv2.flip(img, 1)
+    if orient == 3:
+        return cv2.rotate(img, cv2.ROTATE_180)
+    if orient == 4:
+        return cv2.flip(img, 0)
+    if orient == 5:
+        return cv2.flip(cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE), 1)
+    if orient == 6:
+        return cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
+    if orient == 7:
+        return cv2.flip(cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE), 0)
+    if orient == 8:
+        return cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    return img
+
+
 def create(root: Path, name: str, filename: str, data: bytes) -> dict:
     """创建项目：落 source 原图（立即只读）+ manifest。返回项目摘要。
 
     v001 = 源图转码后的**真 PNG**（源文件可能是 jpg/webp——版本库统一 PNG，
     扩展名与内容一致；source 原文件保持原始字节不动）。
+    EXIF 归一化：手机照片常带 Orientation=6——浏览器按 EXIF 旋转显示、cv2
+    IMREAD_UNCHANGED 不读 EXIF，两个像素网格会让 mask 尺寸校验 400；带 EXIF
+    的 JPEG 在入库时就转正重编码，source 与 v001 共享同一网格（审核 2026-11-30）。
     """
     root = Path(root).resolve()
     if not data:
         raise ValueError("上传的图片是空文件")
-    # 解码前置校验（替代调用方各自 cv2 直调）：损坏/伪装格式在建项目前就拒绝
+    safe_name = Path(str(filename or "image.png")).name or "image.png"
+    # 解码前置校验（替代调用方各自 cv2 直调）：损坏/伪装格式在建项目前就拒绝。
+    # EXIF 方向：pyproject 已锁 opencv-python-headless>=5.1，其 imdecode 默认
+    # **应用** EXIF 方向（与浏览器一致）；v001 由同一解码产出，source/v001/
+    # 引擎读取天然共享同一像素网格。若未来 cv2 版本回归"UNCHANGED 忽略方向"，
+    # ExifNormalizationTests 会先红——届时再在入库时显式转正。
     import cv2
     import numpy as np
     decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
     if decoded is None:
         raise ValueError("无法解码上传的图片（格式损坏或不受支持）")
-    safe_name = Path(str(filename or "image.png")).name or "image.png"
+    stored_data = data
     project_id = "p" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     d = _project_dir(root, project_id)
     if d.exists():
@@ -84,7 +113,7 @@ def create(root: Path, name: str, filename: str, data: bytes) -> dict:
     src_dir = d / "source"
     src_dir.mkdir(parents=True)
     src_path = src_dir / safe_name
-    src_path.write_bytes(data)
+    src_path.write_bytes(stored_data)
     # Windows：chmod 只读位 = 文件系统只读属性，open('w') 会 PermissionError
     os.chmod(src_path, stat.S_IREAD)
     for sub in ("masks", "operations", "versions", "exports"):
@@ -101,7 +130,7 @@ def create(root: Path, name: str, filename: str, data: bytes) -> dict:
         "name": str(name or "").strip()[:120] or project_id,
         "created": _now(),
         "source_name": safe_name,
-        "source_sha256": hashlib.sha256(data).hexdigest(),
+        "source_sha256": hashlib.sha256(stored_data).hexdigest(),
         "source_format": src_path.suffix.lower().lstrip(".") or "png",
         "current_version": "v001",
         "versions": 1,

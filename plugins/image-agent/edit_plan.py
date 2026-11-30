@@ -64,6 +64,11 @@ def validate_plan(plan: Any, validate_op_params) -> dict:
             problems.append(f"steps[{i}].op 必须是 {list(PLAN_OPS)} 之一（收到 {op!r}）")
             continue
         params = st.get("params") or {}
+        if not isinstance(params, dict):
+            # 模型给出真值非 dict 的 params（如数组）时，validate_op_params 的
+            # dict() 会抛 TypeError 漏成 500——这里显式拦下进问题清单（审核 2026-11-30）。
+            problems.append(f"steps[{i}]({op}).params 必须是 JSON 对象（收到 {type(params).__name__}）")
+            continue
         if op == "note":
             params = {}          # note 是说明性步骤，不执行、无参数
         else:

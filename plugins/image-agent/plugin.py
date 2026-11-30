@@ -242,6 +242,8 @@ async def _api_project_op(request):
     op = str(body.get("op") or "")
     params = body.get("params") or {}
     try:
+        # 先校验 op/params：未知操作以前在 _engine_fn(op) 处 KeyError 漏成 500（审核 2026-11-30）
+        ops.validate_op_params(op, params)
         src = project.source_path(root, pid)
         manifest = project.load(root, pid)
         pdir = project._project_dir(root, pid)
@@ -251,7 +253,7 @@ async def _api_project_op(request):
             source_file=src,
             input_version=str(manifest.get("current_version") or "v001"),
             project_dir=pdir)
-    except ValueError as exc:
+    except (ValueError, KeyError) as exc:
         _bad_request(exc)
     return {"ok": True, "operation": record}
 
@@ -272,7 +274,12 @@ async def _api_project_export(request):
 
 def _default_llm_fn():
     """文本规划模型：插件 config planner_model 指定 provider，否则第一个**可用**的
-    （有 base_url + API Key；未配置的 provider 跳过——实测选了没配 Key 的 openai 会 500）。"""
+    （有 base_url + API Key；未配置的 provider 跳过——实测选了没配 Key 的 openai 会 500）。
+
+    返回 (complete_fn, 展示名, 裸模型 ID)。**同步函数**：OAuth 的 current_api_key()
+    可能做阻塞刷新（最长 30s）——调用方必须放 asyncio.to_thread 里，不能进事件循环
+    （审核 2026-11-30）。
+    """
     from gantry import bridge as _b
     cfg_model = str(_cfg(_CTX).get("planner_model") or "").strip()
     providers = _b.PROVIDERS or {}
@@ -305,7 +312,7 @@ def _default_llm_fn():
 
     async def _fn(m: str, messages: list) -> str:
         return await prov.complete(m or model, messages)
-    return _fn, (f"{name}/{model}" if model else name)
+    return _fn, (f"{name}/{model}" if model else name), model
 
 
 async def _api_plan_create(request):
@@ -323,13 +330,14 @@ async def _api_plan_create(request):
         return await vision.analyze(b64, w, h, model=model or vmodel)
 
     try:
-        llm_fn, used = _default_llm_fn()
+        # OAuth Key 刷新是阻塞调用：整段放线程（审核 2026-11-30，AUD-P1-15 同源）
+        llm_fn, used, bare_model = await asyncio.to_thread(_default_llm_fn)
     except ValueError as exc:
         _bad_request(exc)
     try:
         plan = await planner.make_plan(
             root, pid, task, vision_fn=_vision_fn, llm_fn=llm_fn,
-            model=str(cfg.get("planner_model") or ""))
+            model=bare_model, vision_model=vmodel)
     except ValueError as exc:
         _bad_request(exc)
     plan["planner_model"] = used

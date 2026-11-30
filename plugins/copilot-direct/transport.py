@@ -58,6 +58,22 @@ class TransportError(RuntimeError):
     """其它传输层失败（网络、超时、异常回包）。"""
 
 
+_TOKEN_IN_URL_RE = None
+
+
+def redact(text: str) -> str:
+    """抹掉错误串里的 access_token——token 在 WS URL query 里，curl 的连接
+    错误串可能带出完整 URL（面板/日志/返回体都会看到这个错误文本）。"""
+    global _TOKEN_IN_URL_RE
+    import re
+    if _TOKEN_IN_URL_RE is None:
+        _TOKEN_IN_URL_RE = re.compile(r"(access_token=)[^&\s\"']+", re.I)
+    try:
+        return _TOKEN_IN_URL_RE.sub(r"\1[REDACTED]", str(text))
+    except Exception:                          # noqa: BLE001
+        return str(text)
+
+
 def _curl_bits():
     try:
         from curl_cffi.const import CurlECode, CurlInfo
@@ -104,8 +120,8 @@ def chat_turn(prompt: str, access_token: str, oid: str, *,
         except CurlError as exc:
             msg = str(exc)
             if "401" in msg or "403" in msg:
-                raise AuthExpired(f"Copilot 拒绝了 access token：{exc}") from exc
-            raise TransportError(f"聊天 socket 连接失败：{exc}") from exc
+                raise AuthExpired(f"Copilot 拒绝了 access token：{redact(msg)}") from exc
+            raise TransportError(f"聊天 socket 连接失败：{redact(msg)}") from exc
         wss.send(protocol.HANDSHAKE, CurlWsFlag.TEXT)
         wss.send(protocol.PING, CurlWsFlag.TEXT)
         wss.send(protocol.encode(
@@ -150,7 +166,7 @@ def _read_stream(wss, timeout: int, idle_timeout: int,
 
 
 def _raise_error(error) -> None:
-    message = str(error)
+    message = redact(str(error))
     lowered = message.lower()
     if any(w in lowered for w in ("challenge", "captcha", "turnstile")):
         raise ClearanceRequired(f"Copilot 要求人机验证：{message}")

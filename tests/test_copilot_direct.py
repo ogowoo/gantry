@@ -277,3 +277,99 @@ class PluginWiringTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewFixRegressionTests(unittest.TestCase):
+    """2026-11-30 全面审核修复的回归：流式串行锁 / 端口环境变量 / token 脱敏。"""
+
+    def tearDown(self):
+        import os
+        os.environ.pop("GANTRY_PORT", None)
+        os.environ.pop("CBP_PORT", None)
+
+    def test_redact_hides_token_in_error_text(self):
+        transport = _load("transport")
+        raw = ("Failed to connect: wss://substrate.office.com/m365Copilot/Chathub/oid@t"
+               "?access_token=SECRET123&chatsessionid=x 端口 443")
+        out = transport.redact(raw)
+        self.assertNotIn("SECRET123", out)
+        self.assertIn("[REDACTED]", out)
+
+    def test_server_port_prefers_env(self):
+        import os
+        import json
+        saved_cfg = None
+        cfg_path = plugin._ROOT / "config.json"
+        try:
+            if cfg_path.is_file():
+                saved_cfg = cfg_path.read_bytes()
+            cfg_path.write_text(json.dumps({"server": {"port": 8765}}), encoding="utf-8")
+            os.environ["GANTRY_PORT"] = "9000"
+            self.assertEqual(plugin._server_port({"self_port": 0}), 9000,
+                             "GANTRY_PORT 必须优先于 config.json（serve --port N 场景）")
+        finally:
+            if saved_cfg is not None:
+                cfg_path.write_bytes(saved_cfg)
+            else:
+                cfg_path.unlink(missing_ok=True)
+
+    def test_streaming_turns_serialized_by_lock(self):
+        import asyncio
+        import json
+        import time
+        from fastapi.responses import StreamingResponse
+
+        active = {"n": 0, "max": 0}
+        orig_stream = plugin._run_turn_stream
+
+        def fake_stream(prompt, cfg, put):
+            active["n"] += 1
+            active["max"] = max(active["max"], active["n"])
+            try:
+                time.sleep(0.25)
+                put("hello")
+            finally:
+                active["n"] -= 1
+
+        plugin._run_turn_stream = fake_stream
+        plugin._CTX = type("C", (), {"config": {}})()
+        saved_cfg = None
+        cfg_path = plugin._ROOT / "config.json"
+        try:
+            if cfg_path.is_file():
+                saved_cfg = cfg_path.read_bytes()
+            cfg_path.write_text(json.dumps({"server": {"port": 8765}}), encoding="utf-8")
+
+            class Req:
+                async def json(self):
+                    return {"model": "copilot",
+                            "messages": [{"role": "user", "content": "hi"}],
+                            "stream": True}
+
+            async def run():
+                r1 = await plugin._api_chat(Req())
+                r2 = await plugin._api_chat(Req())
+                assert isinstance(r1, StreamingResponse) and isinstance(r2, StreamingResponse)
+                g1 = r1.body_iterator.__aiter__()
+                g2 = r2.body_iterator.__aiter__()
+                await g1.__anext__()               # 启动 worker1 并拿到首块
+                t0 = time.monotonic()
+                await g2.__anext__()               # worker2 必须等 worker1 结束
+                waited = time.monotonic() - t0
+                # 收尾两个流（触发 done）
+                async for _ in g1:
+                    pass
+                async for _ in g2:
+                    pass
+                return waited
+
+            waited = asyncio.run(run())
+            self.assertGreaterEqual(waited, 0.2,
+                                    f"第二个流必须排队（实际只等了 {waited:.2f}s）")
+            self.assertEqual(active["max"], 1, "任何时刻最多一个 chat socket")
+        finally:
+            plugin._run_turn_stream = orig_stream
+            if saved_cfg is not None:
+                cfg_path.write_bytes(saved_cfg)
+            else:
+                cfg_path.unlink(missing_ok=True)

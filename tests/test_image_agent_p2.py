@@ -291,3 +291,73 @@ class Phase1FixRegressionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewFixRegressionTests(unittest.TestCase):
+    """2026-11-30 全面审核修复的回归：版本链 / vision 默认模型解析。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ia_p2_rev_"))
+        self.root = self.tmp / "ws"
+        self.root.mkdir()
+        img = np.full((80, 100, 3), (30, 60, 90), np.uint8)
+        data = cv2.imencode(".png", img)[1].tobytes()
+        self.m = project.create(self.root, "rev", "src.png", data)
+        self.pid = self.m["id"]
+        self.pdir = self.root / "projects" / self.pid
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _engine_fn(self, op):
+        from image_engine import ops as engine_ops
+        return {"crop": lambda img, p: engine_ops.crop(img, p["x"], p["y"], p["width"], p["height"]),
+                "resize": lambda img, p: engine_ops.resize(img, width=p.get("width"), height=p.get("height"))}[op]
+
+    def test_plan_chain_uses_previous_version(self):
+        """crop(50x10) 后 resize(width=25)：v003 必须是 25x5（读上一步产出），
+        而不是 25x40（旧实现每步都读源图 100x80）。"""
+        from image_engine.io import read_image
+        payload = {"steps": [
+            {"step_id": "s1", "op": "crop",
+             "params": {"x": 0, "y": 0, "width": 50, "height": 10}, "reason": "裁"},
+            {"step_id": "s2", "op": "resize",
+             "params": {"width": 25}, "reason": "放大"}]}
+        asyncio.run(planner.make_plan(self.root, self.pid, "裁出再放大",
+                                      vision_fn=None,
+                                      llm_fn=_mock_llm(payload)))
+        plan = asyncio.run(planner.approve(
+            self.root, self.pid, engine_fn=self._engine_fn,
+            save_version_fn=lambda d, n: project.save_version(self.root, self.pid, d, n),
+            source_file=project.source_path(self.root, self.pid)))
+        self.assertEqual(plan["status"], "completed", plan.get("error"))
+        v3 = read_image(self.pdir / "versions" / "v003.png")
+        self.assertEqual(v3.shape[:2], (5, 25),
+                         f"v003 应为 25x5（上一步裁切的 50x10 缩到 25 宽），实际 {v3.shape[1]}x{v3.shape[0]}")
+
+    def test_vision_default_uses_models_first_and_skips_keyless(self):
+        from gantry import bridge as b
+        saved = dict(b.PROVIDERS or {})
+
+        class P:
+            def __init__(self, vision, key, models):
+                self.vision = vision
+                self._key = key
+                self.models = models
+                self.base_url = "http://stub/v1"
+
+            def current_api_key(self):
+                return self._key
+
+            async def complete(self, m, messages):
+                return "{}"
+
+        try:
+            b.PROVIDERS = {"nokey": P(True, "", ["m1"]),
+                           "good": P(True, "k", ["vision-model"])}
+            fn, model = asyncio.run(vision._default_complete_fn())
+            self.assertEqual(model, "vision-model",
+                             "默认模型必须是 models[0]，不是 provider 名（旧实现整段不可用）")
+            self.assertIsNotNone(fn)
+        finally:
+            b.PROVIDERS = saved
