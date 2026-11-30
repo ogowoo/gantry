@@ -98,9 +98,11 @@ def build_workspace_bundle(root: str | Path, *, max_chars: int = MAX_TOTAL_CHARS
 def _finalize(parts: list[str], stats: dict) -> tuple[str, dict]:
     if not parts:
         return "", stats
-    head = ("【工作区文件打包】（由 Gantry 自动生成；"
-            "先基于这份内容了解现状，不必逐个 read_text。"
-            "如需看未打包的文件再按需读取。）\n\n")
+    head = ("【工作区文件打包】（由 Gantry 自动生成：以下是**当前工作目录里真实文件**的"
+            "内容快照，不是只供审查的附件——文件工具（read_text/replace_text/apply_patch 等）"
+            "读改的就是这些文件本身，可以放心对它们执行修改类工具。"
+            "先基于这份内容了解现状，省去初次浏览的逐个 read_text；"
+            "动手修改前仍按协议先 read_text 核对最新内容。未打包的文件按需读取。）\n\n")
     body = head + "\n".join(parts)
     stats["total_chars"] = len(body)
     return body, stats

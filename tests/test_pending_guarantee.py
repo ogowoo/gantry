@@ -62,6 +62,19 @@ class PendingWrittenOnFollowupTests(unittest.TestCase):
         seg = AGENT[i:i + 300]
         self.assertIn("pending_now", seg)
 
+    def test_followup_reanchors_workspace(self):
+        """跟进回合必须重申工作区锚点。
+
+        实测事故（task-mx2vh0gf）：首轮后模型忘记文件工具直接读写本地工作区，
+        跟进时声称"工作目录里没有项目文件/请重新映射工作区"，甚至臆造
+        /mnt/data 沙箱路径假装整顿过。第二处【当前目标】（回合内分支）必须
+        紧跟工作区锚点。"""
+        first = AGENT.index("【当前目标】")
+        i = AGENT.index("【当前目标】", first + 1)
+        seg = AGENT[i:i + 1600]
+        self.assertIn("【工作区仍在】", seg)
+        self.assertIn("/mnt/data", seg)
+
 
 if __name__ == "__main__":
     unittest.main()
