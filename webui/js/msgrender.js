@@ -170,7 +170,10 @@ function mdToHtml(src){
   .replace(/`([^`]+)`/g,(m,a)=>`<code class="md-ic">${a}</code>`)
   .replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>')
   .replace(/(^|[\s（(])\*([^*\n]+)\*/g,'$1<i>$2</i>')
-  .replace(/\[([^\]\n]+)\]\((https?:[^)\s]+)\)/g,
+  // 链接：https? 绝对 URL，或站内相对路径（/ 开头但不跟 //——排除协议相对站外 URL）。
+  // 站内链接是同源导航，无 XSS 面；插件面板的「打开编辑器」这类入口需要它
+  // （此前只认 https?，[/ui/image-agent.html](…) 原样显示成文本，用户只能手输 URL）。
+  .replace(/\[([^\]\n]+)\]\((https?:[^)\s]+|\/(?!\/)[^)\s]*)\)/g,
            '<a class="md-a" href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
  let out=[],list=[];   // list: 栈，元素为 'ul' | 'ol'
  const closeLists=(depth)=>{while(list.length>depth){out.push(`</${list.pop()}>`);if(list.length)out.push('</li>')}};
