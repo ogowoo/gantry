@@ -95,6 +95,52 @@ def cmd_run(args) -> int:
     return 0
 
 
+def cmd_chat(args) -> int:
+    """交互式对话（REPL）：直连本地服务的普通对话模式，与 WebUI 同一份会话。
+
+    每轮回复是整段返回（/v1/agent/completions 是同步接口），想要逐字流用 WebUI。
+    命令：/new 起新会话；/exit（或 Ctrl+C）退出。
+    """
+    sid = str(getattr(args, "session", "") or "")
+    model = args.model
+    print(f"gantry chat — 模型 {model}" + (f"，续接会话 {sid}" if sid else ""))
+    print("输入消息回车发送；/new 起新会话；/exit 或 Ctrl+C 退出")
+    with _client(args) as c:
+        while True:
+            try:
+                line = input("\n你 › ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+            if not line:
+                continue
+            if line in ("/exit", "/quit", ":q"):
+                break
+            if line == "/new":
+                sid = ""
+                print("（下一条消息起新会话）")
+                continue
+            body = {"model": model, "stream": False, "agent_mode": False,
+                    "messages": [{"role": "user", "content": line}]}
+            if sid:
+                body["session_id"] = sid
+            try:
+                r = c.post("/v1/agent/completions", json=body)
+            except httpx.ConnectError:
+                return _fail(f"连不上服务 {args.url or DEFAULT_URL}（先运行 gantry serve）")
+            except httpx.ReadTimeout:
+                print("（等待超时：服务仍在处理，可稍后重试，或调大 --timeout）")
+                continue
+            if r.status_code >= 400:
+                print(f"（HTTP {r.status_code}: {r.text[:200]}）", file=sys.stderr)
+                continue
+            data = r.json()
+            sid = str(data.get("session_id") or sid)
+            content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            print("\n" + content.strip())
+    return 0
+
+
 def cmd_serve(args) -> int:
     """启动本地服务（等价于 python start.py）。"""
     server = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -285,6 +331,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.add_argument("--quiet", action="store_true", help="不打印步骤摘要")
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("chat", help="交互式对话（REPL）：直连服务持续聊（普通对话模式）")
+    p.add_argument("--model", default="copilot-auto")
+    p.add_argument("--session", default="", help="续接已有会话 ID")
+    p.set_defaults(func=cmd_chat)
 
     p = sub.add_parser("serve", help="启动本地服务")
     p.add_argument("--port", type=int, default=0)

@@ -14,6 +14,72 @@
 ### Fixed
 - 
 
+## [0.12.0-beta.52] - 2026-12-01
+
+### Added
+- **CLI `chat` 子命令（交互式对话 REPL）**：直连本地服务持续多轮对话
+  （普通对话模式，与 WebUI 同一份会话）；`/new` 起新会话、`/exit` 退出、
+  `--session` 续接已有会话；连不上服务给明确报错。测试：test_cli 假服务
+  驱动的 REPL 回合往返 + 连接失败路径。
+
+### Changed
+- **托盘「打开 CLI」改为直接拉起 `gantry chat` 对话 REPL**（beta.51 的行为是
+  开裸终端停在安装目录——用户要的是能直接对话，不是命令行环境）；窗口在
+  REPL 退出后保留（-NoExit / /K）方便回看。顺带修复该动作缺的 `import sys`。
+
+### Fixed
+-
+
+## [0.12.0-beta.51] - 2026-12-01
+
+### Added
+- **托盘菜单「打开 CLI」**：在安装目录直接开一个终端（Windows Terminal 优先，
+  退回 PowerShell/cmd），方便用 `start.py` / `scripts/update.py` / `scripts/rollback.py`
+  等命令行操作服务；三语文案，菜单结构与文案长度测试同步更新。
+
+### Changed
+- 
+
+### Fixed
+-
+
+## [0.12.0-beta.50] - 2026-11-30
+
+### Added
+- 
+
+### Changed
+- 
+
+### Fixed
+- **普通对话（chat 模式）提供商回答非流式**：`provider_session_chat` 原先一次性
+  `provider.complete()`——回答整段到齐才写库，界面上"等半天整段弹出"。现在与
+  Agent 回合同款：优先 `provider.stream()`、边收边写 answer_preview（150ms 节流
+  + 收尾必推完整文本，经 SSE 推到前端即 DSH 式逐字流）；流式不可用且一个增量
+  都没收到时才退回非流式。开关 `stream_provider_chat`（默认跟随
+  `stream_provider_agent`）。回归测试 test_provider_chat_stream 5 条。
+- **segment.py SAM2 报错被上游回滚**（beta.49 发布红）：上游同步覆盖了"确认安装
+  后再用 provider=sam2"指引，重新补上（test_image_agent_p3 同款断言在两边都在）。
+
+## [0.12.0-beta.49] - 2026-11-30
+
+### Added
+- 
+
+### Changed
+- 
+
+### Fixed
+- **提供商通道流式时对话区跳回顶部**：`renderLiveBubble` 贴底用了一次性
+  `scrollTop=scrollHeight`，而 chatlog 的 .msg 是 content-visibility + 估算高度
+  （contain-intrinsic-size 96px）——估算 scrollHeight 远小于真实高度，一次性设置
+  停在"假底部"，视觉上回到顶部附近，用户要手动滚回底部看最新内容。改成走
+  pinChatBottom 的 1.5s 反复贴底（用户滚轮/触摸时立即让位）。Copilot 网页通道
+  气泡不常出现所以没暴露，提供商通道全程流式必现。
+
+### Fixed
+-
+
 ## [0.12.0-beta.48] - 2026-11-30
 
 ### Added

@@ -264,7 +264,12 @@ function renderLiveBubble(){
  const body=document.getElementById('liveBubbleBody');
  if(body)body.innerHTML=mdToHtml(liveStreamText);
  box.appendChild(el);          // 保持在末尾
- box.scrollTop=box.scrollHeight}
+ // 贴底必须走 pinChatBottom 的 1.5s 反复贴底，不能一次性 scrollTop=scrollHeight：
+ // chatlog 的 .msg 用了 content-visibility，离屏消息是 contain-intrinsic-size 的
+ // 估算高度（96px），估算 scrollHeight 远小于真实高度——一次性设置会停在估算的
+ // "假底部"，视觉上是回到顶部附近（实测：提供商通道流式时用户要手动滚回底部）。
+ // pinChatBottom 在用户滚轮/触摸时立即让位，不会抢滚动。
+ try{pinChatBottom(box)}catch(e){box.scrollTop=box.scrollHeight}}
 /* 更新临时气泡。三种情况必须**不显示**，否则会出现"两条一样的信息"：
    1) 内容已作为消息入库——Copilot 网页通道的 answer_preview 会长期保留同一段
       文字，而它同时又是已保存的助手消息，于是气泡与真实消息重复（实测就是这个）；

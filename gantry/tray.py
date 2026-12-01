@@ -19,6 +19,7 @@ import ctypes.wintypes as wt
 import json
 import logging
 import os
+import sys
 import threading
 import time
 import urllib.error
@@ -217,6 +218,7 @@ def is_elevated() -> bool:
 TEXT = {
     "zh": {
         "open_webui": "打开控制台",
+        "open_cli": "打开 CLI",
         "start_browser": "启动自动化浏览器",
         "open_logs": "打开日志",
         "open_data": "打开数据目录",
@@ -259,6 +261,7 @@ TEXT = {
     },
     "tw": {
         "open_webui": "開啟控制台",
+        "open_cli": "開啟 CLI",
         "start_browser": "啟動自動化瀏覽器",
         "open_logs": "開啟日誌",
         "open_data": "開啟資料目錄",
@@ -301,6 +304,7 @@ TEXT = {
     },
     "en": {
         "open_webui": "Open console",
+        "open_cli": "Open CLI",
         "start_browser": "Start automation browser",
         "open_logs": "Open log",
         "open_data": "Open data folder",
@@ -869,6 +873,35 @@ class Tray:
     def _a_open_install(self) -> None:
         os.startfile(str(self.root))                    # noqa: S606
 
+    def _a_open_cli(self) -> None:
+        """开一个终端跑 Gantry CLI 对话（`gantry chat` REPL，能直接对话）。
+
+        不是开"裸终端停在安装目录"（第一版做错了）：用户要的是直接能聊。
+        Windows Terminal 优先，退回 PowerShell/cmd；进程退出后窗口保留
+        （-NoExit / /K），方便回看最后一段对话。
+        """
+        import shutil
+        import subprocess
+
+        log.info("托盘：打开 CLI 对话（cwd=%s）", self.root)
+        root = str(self.root)
+        chat_args = [sys.executable, "-m", "gantry.cli", "chat"]
+        wt = shutil.which("wt.exe")
+        if wt:
+            try:
+                subprocess.Popen([wt, "-d", root] + chat_args)      # noqa: S603
+                return
+            except Exception:                           # noqa: BLE001 - 别名失效就退回下一档
+                log.info("托盘：wt.exe 启动失败，退回 PowerShell/cmd", exc_info=True)
+        shell = shutil.which("pwsh.exe") or shutil.which("powershell.exe")
+        if shell:
+            quoted = " ".join(f'"{a}"' for a in chat_args)
+            subprocess.Popen([shell, "-NoExit", "-Command", quoted], cwd=root,  # noqa: S603
+                             creationflags=subprocess.CREATE_NEW_CONSOLE)
+            return
+        subprocess.Popen(["cmd.exe", "/K"] + chat_args, cwd=root,   # noqa: S603
+                         creationflags=subprocess.CREATE_NEW_CONSOLE)
+
     def _a_restart(self) -> None:
         """重启：POST 之后**等 /health 回来**再报成功。
 
@@ -1018,6 +1051,7 @@ def default_menu(tray: Tray) -> list:
         ("-",),
         ("open_logs", t["open_logs"]),
         ("open_data", t["open_data"]),
+        ("open_cli", t["open_cli"]),
         ("-",),
         ("check_update", t["check_update"]),
         ("restart", t["restart"]),
