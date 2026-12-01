@@ -12,6 +12,17 @@
 - 
 
 ### Fixed
+- 
+
+## [0.12.0-beta.49] - 2026-11-30
+
+### Added
+- 
+
+### Changed
+- 
+
+### Fixed
 - **提供商通道流式时对话区跳回顶部**：`renderLiveBubble` 贴底用了一次性
   `scrollTop=scrollHeight`，而 chatlog 的 .msg 是 content-visibility + 估算高度
   （contain-intrinsic-size 96px）——估算 scrollHeight 远小于真实高度，一次性设置
@@ -20,7 +31,7 @@
   气泡不常出现所以没暴露，提供商通道全程流式必现。
 
 ### Fixed
-- 
+-
 
 ## [0.12.0-beta.48] - 2026-11-30
 
