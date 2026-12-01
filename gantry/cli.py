@@ -161,13 +161,13 @@ def format_health(d: dict) -> str:
 
 def _chat_help() -> str:
     return ("命令：\n"
-            "  /model            列出可用模型（当前打 *）\n"
-            "  /model <id|序号>   切换模型（本 REPL 内生效；支持前缀/包含匹配）\n"
-            "  /session          列出最近会话\n"
-            "  /session <id|序号> 切换会话（后续消息续接该会话）\n"
-            "  /status           服务健康状态\n"
-            "  /new              下一条消息起新会话\n"
-            "  /exit             退出")
+            "  /model             列出可用模型（当前打 *），然后**直接输入序号**选择\n"
+            "  /model <id|序号>    一步切换模型（本 REPL 内生效；支持前缀/包含匹配）\n"
+            "  /session           列出最近会话\n"
+            "  /session <id|序号>  切换会话（后续消息续接该会话）\n"
+            "  /status            服务健康状态\n"
+            "  /new               下一条消息起新会话\n"
+            "  /exit              退出")
 
 
 def parse_sse_event(line: str) -> dict | None:
@@ -267,6 +267,7 @@ def cmd_chat(args) -> int:
           "/new 新会话 · /help 帮助 · /exit 退出")
     _models: list[dict] = []
     _sessions: list[dict] = []
+    choosing_model = False
     with _client(args) as c:
         while True:
             try:
@@ -275,11 +276,14 @@ def cmd_chat(args) -> int:
                 print()
                 break
             if not line:
+                if choosing_model:
+                    choosing_model = False       # 空行退出选择模式
                 continue
             if line in ("/exit", "/quit", ":q"):
                 break
             if line == "/new":
                 sid = ""
+                choosing_model = False
                 print("（下一条消息起新会话）")
                 continue
             if line == "/help":
@@ -301,11 +305,15 @@ def cmd_chat(args) -> int:
                         continue
                 if not spec:
                     print(format_models(_models, model))
+                    choosing_model = True
+                    print("输入序号选择模型；空行或直接发消息取消选择。"
+                          "也可以一步到位：/model <id|序号>")
                     continue
                 new_model, msg = pick_model(_models, spec, model)
                 print(msg)
                 if new_model:
                     model = new_model
+                choosing_model = False
                 continue
             if line == "/session" or line.startswith("/session "):
                 spec = line[len("/session"):].strip()
@@ -323,6 +331,18 @@ def cmd_chat(args) -> int:
                 if new_sid:
                     sid = new_sid
                 continue
+            if choosing_model:
+                # 选择模式：纯序号就是选模型（用户实测会这样操作——只输序号，
+                # 结果被当成聊天消息发出去了）；其它输入退出选择、按消息发送。
+                if line.isdigit():
+                    i = int(line)
+                    if 1 <= i <= len(_models):
+                        model = str(_models[i - 1].get("id") or "")
+                        print(f"模型已切换：{model}")
+                    else:
+                        print(f"序号越界（1~{len(_models)}）")
+                    continue
+                choosing_model = False
             body = {"model": model, "stream": args.stream, "agent_mode": False,
                     "messages": [{"role": "user", "content": line}]}
             if sid:

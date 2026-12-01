@@ -320,6 +320,31 @@ class ChatCommandTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("*  1. s1", text, "流式返回的 session_id 要用于续聊")
 
+    def test_model_pick_mode_bare_number(self):
+        """用户实测用法：/model 看列表后，直接输序号选择（不是 /model <n>）。"""
+        rc, text = self._run_chat(["/model", "2", "你好", "/exit"])
+        self.assertEqual(rc, 0)
+        self.assertIn("模型已切换：gpt-5.6-sol", text)
+        self.assertIn("收到 你好[gpt-5.6-sol]", text, "序号选中的模型要进请求体")
+
+    def test_model_pick_mode_out_of_range_then_retry(self):
+        rc, text = self._run_chat(["/model", "9", "2", "/exit"])
+        self.assertEqual(rc, 0)
+        self.assertIn("序号越界", text)
+        self.assertIn("模型已切换：gpt-5.6-sol", text, "越界后还能继续选")
+
+    def test_model_pick_mode_message_cancels(self):
+        """选择模式下直接发消息：按原模型发送，选择模式退出（不再被吞）。"""
+        rc, text = self._run_chat(["/model", "直接发消息", "/exit"])
+        self.assertEqual(rc, 0)
+        self.assertIn("收到 直接发消息[copilot-auto]", text)
+        self.assertNotIn("模型已切换", text)
+
+    def test_model_pick_mode_empty_line_cancels(self):
+        rc, text = self._run_chat(["/model", "", "你好", "/exit"])
+        self.assertEqual(rc, 0)
+        self.assertIn("收到 你好[copilot-auto]", text, "空行取消选择后正常聊天")
+
 
 class SseParseTests(unittest.TestCase):
     def test_data_line_parsed(self):
