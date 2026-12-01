@@ -351,6 +351,26 @@ TEXT = {
 LANG_LABELS = {"zh": "简体中文", "tw": "繁體中文", "en": "English"}
 
 
+def _console_python() -> str:
+    """取一个**有控制台**的 Python 解释器，用来开 CLI 对话窗口。
+
+    服务常跑在 pythonw.exe（窗口版 Python，无控制台）下，sys.executable
+    也指向 pythonw——用它启动 `-m gantry.cli chat` 只会得到一个秒退/无输出
+    的窗口（实测：「打开 CLI」点了没反应）。venv 的 Scripts 里 python.exe
+    与 pythonw.exe 并存（pythonw3.x.exe 对应 python3.x.exe），换过去即可。
+    """
+    exe = Path(sys.executable)
+    name = exe.name
+    if name.lower().startswith("pythonw"):
+        cand = exe.with_name(name.replace("pythonw", "python", 1))
+        if cand.is_file():
+            return str(cand)
+        cand = exe.with_name("python.exe")          # venv Scripts 命名兜底
+        if cand.is_file():
+            return str(cand)
+    return str(exe)
+
+
 def detect_lang(root: Path | None = None) -> str:
     """决定托盘语言：config.json `ui.language` > GANTRY_LANG > Windows 界面语言。"""
     import os
@@ -878,18 +898,25 @@ class Tray:
 
         不是开"裸终端停在安装目录"（第一版做错了）：用户要的是直接能聊。
         Windows Terminal 优先，退回 PowerShell/cmd；进程退出后窗口保留
-        （-NoExit / /K），方便回看最后一段对话。
+        （cmd /K / -NoExit），方便回看最后一段对话。
+
+        2026-12-01 实测 bug：服务跑在 pythonw.exe 下，sys.executable 也是
+        pythonw——用它开 CLI 没有控制台，窗口根本起不来（点了没反应）。
+        必须用 _console_python() 换同目录的 python.exe。
         """
         import shutil
         import subprocess
 
         log.info("托盘：打开 CLI 对话（cwd=%s）", self.root)
         root = str(self.root)
-        chat_args = [sys.executable, "-m", "gantry.cli", "chat"]
+        chat_args = [_console_python(), "-m", "gantry.cli", "chat"]
         wt = shutil.which("wt.exe")
         if wt:
             try:
-                subprocess.Popen([wt, "-d", root] + chat_args)      # noqa: S603
+                # cmd /K：REPL 出错/退出后窗口保留，能回看最后一段输出；
+                # wt 把其余参数拼成一条命令交给默认 shell（cmd）执行
+                inner = " ".join(f'"{a}"' if (" " in a) else a for a in chat_args)
+                subprocess.Popen([wt, "-d", root, "cmd.exe", "/K", f'"{inner}"'])  # noqa: S603
                 return
             except Exception:                           # noqa: BLE001 - 别名失效就退回下一档
                 log.info("托盘：wt.exe 启动失败，退回 PowerShell/cmd", exc_info=True)

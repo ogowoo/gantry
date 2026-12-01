@@ -750,5 +750,66 @@ class HttpDeniedReportingTests(unittest.TestCase):
         self.assertIn("未响应", text)
 
 
+class OpenCliTests(unittest.TestCase):
+    """「打开 CLI」必须用**有控制台**的 python.exe——服务跑在 pythonw 下时
+    sys.executable 也是 pythonw，用它开 REPL 只会秒退/无窗口（用户实测：点了没反应）。
+    """
+
+    def test_console_python_swaps_pythonw_to_sibling(self):
+        import tempfile
+        from unittest import mock
+
+        from gantry import tray as tray_mod
+
+        tmp = Path(tempfile.mkdtemp(prefix="gantry_cli_"))
+        (tmp / "pythonw.exe").write_text("")
+        (tmp / "python.exe").write_text("")
+        with mock.patch.object(tray_mod.sys, "executable", str(tmp / "pythonw.exe")):
+            self.assertEqual(tray_mod._console_python(), str(tmp / "python.exe"))
+
+    def test_console_python_handles_versioned_names(self):
+        import tempfile
+        from unittest import mock
+
+        from gantry import tray as tray_mod
+
+        tmp = Path(tempfile.mkdtemp(prefix="gantry_cli_"))
+        (tmp / "pythonw3.13.exe").write_text("")
+        (tmp / "python3.13.exe").write_text("")
+        with mock.patch.object(tray_mod.sys, "executable", str(tmp / "pythonw3.13.exe")):
+            self.assertEqual(tray_mod._console_python(), str(tmp / "python3.13.exe"))
+
+    def test_console_python_keeps_console_exe(self):
+        from unittest import mock
+
+        from gantry import tray as tray_mod
+
+        with mock.patch.object(tray_mod.sys, "executable", r"C:\py\python.exe"):
+            self.assertEqual(tray_mod._console_python(), r"C:\py\python.exe")
+
+    def test_open_cli_uses_console_python(self):
+        """整链路：pythonw 环境下点「打开 CLI」，落地命令必须换成 python.exe。"""
+        import tempfile
+        from unittest import mock
+
+        from gantry import tray as tray_mod
+
+        tmp = Path(tempfile.mkdtemp(prefix="gantry_cli_"))
+        pyw = tmp / "pythonw.exe"
+        py = tmp / "python.exe"
+        pyw.write_text("")
+        py.write_text("")
+        t = tray_mod.Tray(port=9, root=ROOT)
+        with mock.patch.object(tray_mod.sys, "executable", str(pyw)), \
+                mock.patch("shutil.which", return_value=None), \
+                mock.patch("subprocess.Popen") as popen:
+            t._a_open_cli()
+        args = popen.call_args[0][0]
+        self.assertEqual(args[0], "cmd.exe")
+        self.assertEqual(args[1], "/K")
+        self.assertEqual(args[2], str(py), "CLI 必须用有控制台的 python.exe")
+        self.assertEqual(args[3:], ["-m", "gantry.cli", "chat"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -28,7 +28,10 @@
   REPL 退出后保留（-NoExit / /K）方便回看。顺带修复该动作缺的 `import sys`。
 
 ### Fixed
--
+- **托盘「打开 CLI」在服务跑于 pythonw 时点了没反应**：`sys.executable` 指向
+  pythonw.exe（无控制台），用它拉起 `gantry chat` REPL 只会得到一个秒退/无输出
+  的窗口。现在检测 pythonw 并换同目录的 python.exe（`_console_python()`），
+  Windows Terminal 分支也补上 `cmd /K` 保窗口。测试：test_tray.OpenCliTests 4 例。
 
 ## [0.12.0-beta.51] - 2026-12-01
 
