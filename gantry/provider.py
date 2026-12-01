@@ -295,13 +295,17 @@ async def provider_turn(sid: str, model_id: str, prompt: str, force_new: bool = 
     return answer
 
 
-async def provider_session_chat(sid: str, content: str, model_id: str,
-                                image_paths: list | None = None) -> dict:
-    """API 提供商的普通对话：用 Session 的消息记录作上下文，写回双方消息。
+async def _provider_chat_pieces(sid: str, content: str, model_id: str,
+                                image_paths: list | None = None):
+    """普通对话的**回答片段流**：yield 文本增量，负责全部回退规则，流结束后落库。
 
-    调用方（continue_session_message）已写入本次 user 消息；新任务由
-    plain_completions 先建 Session 再调本函数。image_paths 只在当前回合
-    附加到最近一条 user 消息，历史消息不保存图片。
+    provider_session_chat（整段）与 provider_session_chat_stream（逐段）共用本
+    生成器，保证两条路的回退/落库语义完全一致（与旧 _call 相同的规则）：
+    - 流式开关关 / 无 stream 方法 → 直接非流式 complete()；
+    - 流式中断且一个增量都没收到 → 退回非流式（重发不会重复计费）；
+    - 已收到内容后再失败 → 原样上抛（重发会重复计费、可能拿到两份不同回答）；
+    - 流式返回为空 → 退回非流式；
+    - ProviderUnavailable → CopilotRateLimited（与旧外层映射一致）。
     """
     async with _PROVIDER_LOCKS.setdefault(sid, asyncio.Lock()):
         pm = b.providers_mod.split_provider_model(model_id)
@@ -317,15 +321,23 @@ async def provider_session_chat(sid: str, content: str, model_id: str,
         b.runtime_update(sid, phase="api_sending", detail=f"正在调用 {pm[0]} API",
                          prompt_preview=content, answer_preview="")
 
-        async def _call() -> str:
-            """优先流式（边收边写 answer_preview，SSE 推到界面就是 DSH 那种逐字流）；
-            流式不可用且**一个增量都没收到**时退回非流式 complete()——已收到内容
-            再重发会重复计费、也可能拿到两份不同回答。与 Agent 回合的 _call 同款。"""
-            stream_on = bool(b.CFG.get("stream_provider_chat",
-                                       b.CFG.get("stream_provider_agent", True)))
-            if not stream_on or not hasattr(provider, "stream"):
-                return await provider.complete(pm[1], history)
-            chunks: list[str] = []
+        async def _complete_fallback() -> str:
+            try:
+                text = await provider.complete(pm[1], history)
+            except b.providers_mod.ProviderUnavailable as exc:
+                raise b.CopilotRateLimited(str(exc), window_seconds=0) from exc
+            return str(text or "")
+
+        stream_on = bool(b.CFG.get("stream_provider_chat",
+                                   b.CFG.get("stream_provider_agent", True)))
+        chunks: list[str] = []
+        text = ""
+        if not stream_on or not hasattr(provider, "stream"):
+            text = await _complete_fallback()
+            if text.strip():
+                chunks.append(text)
+                yield text
+        else:
             last_push = 0.0
             try:
                 async for piece in provider.stream(pm[1], history):
@@ -339,32 +351,61 @@ async def provider_session_chat(sid: str, content: str, model_id: str,
                         b.runtime_update(sid, phase="api_streaming",
                                          detail=f"{pm[0]} API 正在流式返回…",
                                          answer_preview="".join(chunks)[-12000:])
+                    yield piece
             except (b.providers_mod.ProviderError,
                     b.providers_mod.ProviderUnavailable) as exc:
                 if chunks:
+                    if isinstance(exc, b.providers_mod.ProviderUnavailable):
+                        raise b.CopilotRateLimited(str(exc), window_seconds=0) from exc
                     raise
                 b.log(f"提供商流式不可用，退回非流式：{exc}")
-                return await provider.complete(pm[1], history)
-            text = "".join(chunks)
-            if not text.strip():
-                b.log("提供商流式返回为空，退回非流式")
-                return await provider.complete(pm[1], history)
-            # 收尾必推完整文本：节流可能让最后一次增量没发出去，预览会停在半截
-            b.runtime_update(sid, phase="api_streaming",
-                             detail=f"{pm[0]} API 流式返回完成",
-                             answer_preview=text[-12000:])
-            return text
-
-        try:
-            answer = await _call()
-        except b.providers_mod.ProviderUnavailable as exc:
-            raise b.CopilotRateLimited(str(exc), window_seconds=0) from exc
+                text = await _complete_fallback()
+                if text.strip():
+                    chunks.append(text)
+                    yield text
+        text = "".join(chunks)
+        if not text.strip():
+            b.log("提供商流式返回为空，退回非流式")
+            text = await _complete_fallback()
+            if text.strip():
+                yield text
+        # 收尾必推完整文本：节流可能让最后一次增量没发出去，预览会停在半截
+        b.runtime_update(sid, phase="api_streaming",
+                         detail=f"{pm[0]} API 流式返回完成",
+                         answer_preview=text[-12000:])
         current = b.AGENT_SESSIONS.get(sid)
         if not current:
             raise RuntimeError("会话在执行期间被删除")
-        b.AGENT_SESSIONS.add_message(sid, "assistant", answer, int(current.get("conversation_index", 0)))
+        b.AGENT_SESSIONS.add_message(sid, "assistant", text,
+                                     int(current.get("conversation_index", 0)))
         b.AGENT_SESSIONS.patch(sid, model=model_id)
-        b.runtime_update(sid, phase="api_completed", answer_preview=answer[-12000:],
+        b.runtime_update(sid, phase="api_completed", answer_preview=text[-12000:],
                          detail=f"{pm[0]} API 调用完成")
-        return {"session_id": sid, "role": "assistant", "content": answer,
-                "url": None, "mode": "chat", "provider": pm[0]}
+
+
+async def provider_session_chat(sid: str, content: str, model_id: str,
+                                image_paths: list | None = None) -> dict:
+    """API 提供商的普通对话：用 Session 的消息记录作上下文，写回双方消息。
+
+    调用方（continue_session_message）已写入本次 user 消息；新任务由
+    plain_completions 先建 Session 再调本函数。image_paths 只在当前回合
+    附加到最近一条 user 消息，历史消息不保存图片。
+    """
+    pm = b.providers_mod.split_provider_model(model_id)
+    parts: list[str] = []
+    async for piece in _provider_chat_pieces(sid, content, model_id, image_paths):
+        parts.append(piece)
+    answer = "".join(parts)
+    return {"session_id": sid, "role": "assistant", "content": answer,
+            "url": None, "mode": "chat", "provider": pm[0]}
+
+
+async def provider_session_chat_stream(sid: str, content: str, model_id: str,
+                                       image_paths: list | None = None):
+    """流式版普通对话：yield 文本增量（落库在流结束后由共享生成器完成）。
+
+    供 /v1/agent/completions 普通对话分支的 stream=true 使用；
+    回退规则与 provider_session_chat 完全一致（同一生成器）。
+    """
+    async for piece in _provider_chat_pieces(sid, content, model_id, image_paths):
+        yield piece

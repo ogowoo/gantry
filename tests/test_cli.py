@@ -63,9 +63,33 @@ class Stub(BaseHTTPRequestHandler):
         data = json.loads(body or b"{}")
         if self.path == "/v1/agent/completions":
             # 回显带上 model：断言 REPL 里 /model 切换真的进了请求体
-            return self._send({"choices": [{"message": {"content":
-                                "收到 " + data["messages"][0]["content"]
-                                + "[" + data.get("model", "") + "]"}}],
+            reply = ("收到 " + data["messages"][0]["content"]
+                     + "[" + data.get("model", "") + "]")
+            if data.get("stream"):
+                # SSE：分片流出（Connection: close 让 HTTP/1.1 客户端读到 EOF 结束）
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                chunks = [
+                    {"session_id": "s1",
+                     "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}]},
+                    {"session_id": "s1",
+                     "choices": [{"index": 0, "delta": {"content": reply[:2]}, "finish_reason": None}]},
+                    {"session_id": "s1",
+                     "choices": [{"index": 0, "delta": {"content": reply[2:]}, "finish_reason": None}]},
+                    {"session_id": "s1",
+                     "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                ]
+                for ch in chunks:
+                    self.wfile.write(("data: " + json.dumps(ch, ensure_ascii=False)
+                                      + "\n\n").encode("utf-8"))
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+                return
+            return self._send({"choices": [{"message": {"content": reply}}],
                                "agent_steps": [{"step": 1}], "session_id": "s1",
                                "workspace": "ws"})
         self.send_error(404)
@@ -224,9 +248,9 @@ class ModelPickTests(unittest.TestCase):
 
 
 class ChatCommandTests(unittest.TestCase):
-    """chat REPL 内命令：/model 列表与切换、/session 切换、/status、/help。"""
+    """chat REPL 内命令：/model 列表与切换、/session 切换、/status、/help、流式。"""
 
-    def _run_chat(self, lines):
+    def _run_chat(self, lines, extra_args=None):
         import builtins
         import io
         from contextlib import redirect_stdout
@@ -237,7 +261,7 @@ class ChatCommandTests(unittest.TestCase):
         builtins.input = lambda prompt="": next(it)
         try:
             with redirect_stdout(out):
-                rc = cli.main(["--url", _stub_url(), "chat"])
+                rc = cli.main(["--url", _stub_url(), "chat"] + list(extra_args or []))
         finally:
             builtins.input = orig_input
         return rc, out.getvalue()
@@ -273,6 +297,40 @@ class ChatCommandTests(unittest.TestCase):
         self.assertIn("收到 第一条", text)
         # /new 后 sid 清空：/session 列表里不该再标当前会话
         self.assertNotIn("*  1. s1", text)
+
+    def test_stream_default_roundtrip(self):
+        """默认流式：分片拼出完整回答，不残留 SSE 行格式。"""
+        rc, text = self._run_chat(["你好", "/exit"])
+        self.assertEqual(rc, 0)
+        self.assertIn("收到 你好[copilot-auto]", text, "流式分片要拼出完整回复")
+        self.assertNotIn("data: ", text, "SSE 行格式不能漏到终端")
+
+    def test_no_stream_uses_whole_reply(self):
+        rc, text = self._run_chat(["你好", "/exit"], extra_args=["--no-stream"])
+        self.assertEqual(rc, 0)
+        self.assertIn("收到 你好[copilot-auto]", text)
+
+    def test_stream_tracks_session_id(self):
+        """流式 chunk 里带的 session_id 要被记住：随后 /session 应标出当前会话。"""
+        rc, text = self._run_chat(["你好", "/session", "/exit"])
+        self.assertEqual(rc, 0)
+        self.assertIn("*  1. s1", text, "流式返回的 session_id 要用于续聊")
+
+
+class SseParseTests(unittest.TestCase):
+    def test_data_line_parsed(self):
+        ev = cli.parse_sse_event('data: {"choices":[{"delta":{"content":"x"}}]}')
+        self.assertIsInstance(ev, dict)
+        self.assertEqual(ev["choices"][0]["delta"]["content"], "x")
+
+    def test_done_and_non_data_lines_ignored(self):
+        for line in ("data: [DONE]", "", "event: ping", "hello", "data:"):
+            self.assertIsNone(cli.parse_sse_event(line), repr(line))
+
+    def test_bad_json_and_non_dict_ignored(self):
+        self.assertIsNone(cli.parse_sse_event("data: not-json"))
+        self.assertIsNone(cli.parse_sse_event("data: 123"))
+        self.assertIsNone(cli.parse_sse_event('data: "a string"'))
 
 
 class PyprojectTests(unittest.TestCase):

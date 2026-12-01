@@ -170,10 +170,80 @@ def _chat_help() -> str:
             "  /exit             退出")
 
 
+def parse_sse_event(line: str) -> dict | None:
+    """把一行 SSE 解析成事件 dict；非 data 行 / [DONE] / 空行 / 坏 JSON 返回 None。"""
+    line = str(line or "").strip()
+    if not line.startswith("data:"):
+        return None
+    payload = line[len("data:"):].strip()
+    if payload in ("[DONE]", ""):
+        return None
+    try:
+        obj = json.loads(payload)
+    except Exception:                            # noqa: BLE001
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _stream_chat_turn(c, body: dict, args) -> tuple[str, bool]:
+    """发一轮流式普通对话：逐段打印回复。返回 (session_id, 是否继续)。
+
+    连接失败抛 httpx.ConnectError（调用方统一报"连不上服务"）；
+    读超时/坏流只在行内提示，不回滚会话。服务端没走 SSE（旧版本）时
+    自动按整段 JSON 兜底，CLI 兼容新老服务。
+    """
+    sid = str(body.get("session_id") or "")
+    with c.stream("POST", "/v1/agent/completions", json=body) as resp:
+        if resp.status_code >= 400:
+            print(f"（HTTP {resp.status_code}: {resp.read().decode('utf-8', 'replace')[:200]}）",
+                  file=sys.stderr)
+            return sid, True
+        ctype = resp.headers.get("content-type") or ""
+        if "text/event-stream" not in ctype:
+            # 旧服务把 stream 当整段处理：按普通 JSON 兜底
+            try:
+                data = resp.json()
+            except Exception:                    # noqa: BLE001
+                return sid, True
+            sid = str(data.get("session_id") or sid)
+            content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            print("\n" + content.strip())
+            return sid, True
+        started = False
+        try:
+            for line in resp.iter_lines():
+                ev = parse_sse_event(line)
+                if ev is None:
+                    continue
+                if ev.get("session_id"):
+                    sid = str(ev["session_id"])
+                if ev.get("error"):
+                    msg = ev["error"]
+                    if isinstance(msg, dict):
+                        msg = msg.get("message") or json.dumps(msg, ensure_ascii=False)
+                    print(f"（错误：{msg}）", file=sys.stderr)
+                    continue
+                delta = (((ev.get("choices") or [{}])[0] or {}).get("delta") or {})
+                piece = delta.get("content")
+                if piece:
+                    if not started:
+                        print()
+                        started = True
+                    sys.stdout.write(piece)
+                    sys.stdout.flush()
+        except httpx.ReadTimeout:
+            print("\n（流式读超时：服务可能仍在生成，可稍后重试）")
+        except Exception as exc:                 # noqa: BLE001
+            print(f"\n（流式读取失败：{exc}）", file=sys.stderr)
+        if started:
+            print()
+    return sid, True
+
+
 def cmd_chat(args) -> int:
     """交互式对话（REPL）：直连本地服务的普通对话模式，与 WebUI 同一份会话。
 
-    每轮回复是整段返回（/v1/agent/completions 是同步接口），想要逐字流用 WebUI。
+    默认流式逐字输出（--no-stream 整段返回，旧服务自动兜底为整段）。
     命令：/model 选模型、/session 切会话、/status 服务状态、/new 新会话、
     /help 帮助、/exit（或 Ctrl+C）退出。
     """
@@ -240,10 +310,18 @@ def cmd_chat(args) -> int:
                 if new_sid:
                     sid = new_sid
                 continue
-            body = {"model": model, "stream": False, "agent_mode": False,
+            body = {"model": model, "stream": args.stream, "agent_mode": False,
                     "messages": [{"role": "user", "content": line}]}
             if sid:
                 body["session_id"] = sid
+            if args.stream:
+                try:
+                    new_sid, _keep = _stream_chat_turn(c, body, args)
+                except httpx.ConnectError:
+                    return _fail(f"连不上服务 {args.url or DEFAULT_URL}（先运行 gantry serve）")
+                if new_sid:
+                    sid = new_sid
+                continue
             try:
                 r = c.post("/v1/agent/completions", json=body)
             except httpx.ConnectError:
@@ -454,6 +532,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("chat", help="交互式对话（REPL）：直连服务持续聊（普通对话模式）")
     p.add_argument("--model", default="copilot-auto")
     p.add_argument("--session", default="", help="续接已有会话 ID")
+    p.add_argument("--stream", action=argparse.BooleanOptionalAction, default=True,
+                   help="流式逐字输出（默认开；--no-stream 关闭，整段返回）")
     p.set_defaults(func=cmd_chat)
 
     p = sub.add_parser("serve", help="启动本地服务")

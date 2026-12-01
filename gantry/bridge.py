@@ -1290,7 +1290,8 @@ from .interrupts import (  # noqa: F401
     discard_interrupts, _await_interruptible,
 )
 from .provider import (  # noqa: F401
-    provider_turn, provider_session_chat, discard_provider_agent_history,
+    provider_turn, provider_session_chat, provider_session_chat_stream,
+    discard_provider_agent_history,
     sync_provider_history_message, _PROVIDER_AGENT_HISTORY, _PROVIDER_PROTOCOL,
     _trim_provider_history, _repair_provider_history, _PROVIDER_LOCKS,
     _PROVIDER_HISTORY_MAX_CHARS,
@@ -1362,6 +1363,7 @@ from .agentrun import (  # noqa: F401
     turn_cache_key,
     warn_provider_cannot_attach,
     plain_chat_turn,
+    plain_chat_stream_turn,
     plain_completions,
 )
 from .downloads import (  # noqa: F401

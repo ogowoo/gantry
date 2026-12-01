@@ -561,6 +561,7 @@ from .routes_core import (  # noqa: F401
     stream_response,
     stream_agent,
     stream_provider,
+    stream_plain_completions,
     root,
     health,
     shutdown_service,

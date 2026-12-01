@@ -99,6 +99,57 @@ async def stream_response(req, prompt):
         yield sse("[DONE]")
 
 
+async def stream_plain_completions(req):
+    """/v1/agent/completions 普通对话分支的流式版：Session 绑定，逐段 SSE。
+
+    事件形状与 /v1/chat/completions 一致（OpenAI chunk + [DONE]），每个
+    chunk 额外带 session_id——CLI 续聊要知道服务给会话起的 ID（首条消息
+    无 session_id 时由服务生成），不然下一轮会开出一个新会话。
+    """
+    rid = "chatcmpl-" + uuid.uuid4().hex
+    created = int(time.time())
+    sid = req.session_id or ("task-" + uuid.uuid4().hex[:12])
+    try:
+        first = True
+        async for part in b.plain_chat_stream_turn(req, sid=sid):
+            if first:
+                yield sse({
+                    "id": rid,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": req.model,
+                    "session_id": sid,
+                    "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
+                })
+                first = False
+            yield sse({
+                "id": rid,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": req.model,
+                "session_id": sid,
+                "choices": [{"index": 0, "delta": {"content": part}, "finish_reason": None}],
+            })
+        yield sse({
+            "id": rid,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": req.model,
+            "session_id": sid,
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        })
+        yield sse("[DONE]")
+    except asyncio.CancelledError:
+        b.log("客户端已断开")
+        raise
+    except Exception as e:
+        await b.diagnostics("error")
+        import traceback as _tb
+        b.log(f"失败: {e}\n{_tb.format_exc()}")
+        yield sse(_sse_error(e, "bridge_error"))
+        yield sse("[DONE]")
+
+
 async def stream_agent(req: a.AgentRequest):
     try:
         result, sid = await b.run_agent(req, attach_paths=b.save_image_attachments(req.attachments))
@@ -558,6 +609,12 @@ async def agent_completions(req: a.AgentRequest, request: HttpRequest = None):
     if not req.agent_mode:
         # 普通对话模式：创建 Session 绑定 Copilot 会话，但不跑工具循环
         try:
+            if req.stream:
+                return StreamingResponse(
+                    stream_plain_completions(req),
+                    media_type="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                )
             return await b.plain_completions(req)
         except Exception as exc:
             raise _map_agent_error(exc)

@@ -1247,6 +1247,133 @@ async def plain_chat_turn(sid: str, content: str, model_id: str, attach_paths: l
             b.ACTIVE_SESSION_ID = prev_active
 
 
+def skip_previous_prefix(previous: str, part: str, skip_len: int) -> tuple[str, int]:
+    """续聊流式：跳过上一轮答案的残留前缀。返回 (剩余增量, 新 skip_len)。
+
+    续聊回合开始时答案区还留着上一轮的全文，updates() 会先把它原样再流一遍。
+    按增量逐段比对 previous 前缀：本段完全落在剩余旧文本内（含旧文本比本段更
+    长的情况）就整段吞掉；本段跨过旧文本边界就吞掉重合部分、流出新内容；
+    不再重合（上一轮存储文本与 DOM 实际文本有出入）就停止过滤、本段原样流出。
+    """
+    if skip_len >= len(previous):
+        return part, skip_len
+    overlap = previous[skip_len:]
+    if overlap.startswith(part):
+        return "", skip_len + len(part)          # 本段还在旧文本内部
+    if part.startswith(overlap):
+        return part[len(overlap):], skip_len + len(overlap)
+    return part, len(previous)                   # 前缀不重合：停止过滤，避免误吞新内容
+
+
+async def plain_chat_stream_turn(req: b.AgentRequest, sid: str = ""):
+    """普通对话回合的流式版：Session 绑定 + 逐段产出（yield 文本增量）。
+
+    与 plain_completions 的会话建立/用户消息落库完全一致，但回答不整段返回：
+    - provider 模型 → provider_session_chat_stream（共享回退规则）；
+    - Copilot 网页通道 → b.updates() 逐段流出，续聊时用 skip_previous_prefix
+      跳过上一轮答案的残留前缀，末尾照抄 plain_chat_turn 的簿记
+      （建议尾剥离 / markdown 落库 / 会话 URL / runtime 状态）。
+    """
+    if not b.AGENT_CFG.get("enabled", True): raise HTTPException(503, "Agent 功能已禁用")
+    model_id = b.normalize_model(req.model)
+    contents = [b.message_text(m).strip() for m in req.messages
+                if m.role == "user" and b.message_text(m).strip()]
+    if not contents: raise HTTPException(400, "至少需要一条 user 消息")
+    content = contents[-1]
+    attach_paths = b.save_image_attachments(req.attachments)
+    sid = sid or req.session_id or ("task-" + uuid.uuid4().hex[:12])
+    if not b.AGENT_SESSIONS.get(sid):
+        workspace = (req.workspace.strip() if req.workspace else None) or str(b.AGENT_WORKSPACE)
+        b.AGENT_SESSIONS.create(sid, content, workspace, model_id, mode="chat")
+    else:
+        try:
+            b.AGENT_SESSIONS.set_mode(sid, "chat")
+        except Exception as exc:      # 落库失败不影响本轮问答
+            b.log(f"普通对话会话模式落库失败（忽略）：{exc}")
+    pm = b.providers_mod.split_provider_model(model_id)
+    _provider_images = []
+    if pm and pm[0] in b.PROVIDERS and attach_paths:
+        provider = b.PROVIDERS.get(pm[0])
+        if bool(getattr(provider, "vision", False)):
+            _provider_images = list(attach_paths)
+        else:
+            try:
+                note = warn_provider_cannot_attach(sid, model_id, attach_paths)
+                if note:
+                    content += "\n\n" + note
+            except Exception as exc:
+                b.log(f"普通对话图片 OCR 回退失败（忽略）: {exc}")
+            attach_paths = None
+    b.AGENT_SESSIONS.add_message(sid, "user", content, 0)
+    if pm and pm[0] in b.PROVIDERS:
+        async for piece in b.provider_session_chat_stream(
+                sid, content, model_id, image_paths=_provider_images or None):
+            yield piece
+        return
+    state = b.AGENT_SESSIONS.get(sid)
+    if not state:
+        raise HTTPException(404, "Session 不存在")
+    async with b._window(sid) as (win, T):
+        prev_active = b.ACTIVE_SESSION_ID
+        b.ACTIVE_SESSION_ID = sid
+        b.runtime_update(sid, phase="manual_sending", detail="正在发送普通对话",
+                         prompt_preview=content, answer_preview="")
+        url = state.get("current_url")
+        make_new = not bool(url)
+        if url and b.page.url != url:
+            try:
+                await b.page.goto(url, wait_until="domcontentloaded", timeout=120000)
+                await asyncio.sleep(1)
+                b._forget_selected_model()  # 会话切换后页面上选中的模型可能不同
+            except Exception:
+                make_new = True
+        previous = "" if make_new else (await b.current_answer()).strip()
+        try:
+            for p in (attach_paths or []):
+                try:
+                    await b.attach_file_to_copilot(p)
+                except Exception as exc:
+                    b.log(f"附件 {p.name} 上传失败: {exc}")
+            marker = _agent_chat_marker(sid, int(state.get("conversation_index", 0)))
+            send_content = (marker + "\n" + content) if make_new else content
+            turn_marker = f"{MARKER_TURN}{uuid.uuid4().hex[:12]}]"
+            send_content = send_content.rstrip() + "\n\n" + turn_marker
+            await b.send(send_content, make_new, model_id)
+            acc = ""
+            skip_len = 0
+            async for part in b.updates():
+                part, skip_len = skip_previous_prefix(previous, part, skip_len)
+                if not part:
+                    continue
+                acc += part
+                yield part
+            answer = acc.strip()
+            answer = b.strip_suggestion_tail(answer)
+            await b._wait_dom_stable()
+            display = (await b.answer_markdown(answer)) or answer
+            display = b.strip_suggestion_tail(display)
+            current = b.AGENT_SESSIONS.get(sid)
+            if not current:
+                raise RuntimeError("会话在执行期间被删除")
+            chat_url = await stable_conversation_url(timeout=10)
+            if not chat_url:
+                _cand = b.page_url_safe()
+                chat_url = _cand if CONVERSATION_URL_RE.search(_cand) else ""
+            urls = list(current.get("conversation_urls") or [])
+            if chat_url and chat_url not in urls: urls.append(chat_url)
+            b.AGENT_SESSIONS.add_message(sid, "assistant", display,
+                                         int(current.get("conversation_index", 0)))
+            if chat_url:
+                b.AGENT_SESSIONS.patch(sid, current_url=chat_url,
+                                       conversation_urls=urls, model=model_id)
+            else:
+                b.AGENT_SESSIONS.patch(sid, conversation_urls=urls, model=model_id)
+            b.runtime_update(sid, phase="manual_completed",
+                             answer_preview=display[-12000:], detail="普通对话完成")
+        finally:
+            b.ACTIVE_SESSION_ID = prev_active
+
+
 async def plain_completions(req: b.AgentRequest):
     """普通对话模式发起新任务：创建 Session 但不启动 Agent 工具循环。"""
     if not b.AGENT_CFG.get("enabled", True): raise HTTPException(503, "Agent 功能已禁用")

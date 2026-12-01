@@ -12,6 +12,13 @@
   原样可用）；`/status` 服务健康；`/help` 命令清单。模型列表来自 `/v1/models`
   （与 WebUI 同源，含 API 提供商模型）。测试：ModelPickTests 7 例 +
   ChatCommandTests 5 例（test_cli 共 21 例）。
+- **CLI chat 流式输出（默认开）**：`--no-stream` 关。服务端给
+  `/v1/agent/completions` 普通对话分支加 `stream:true` 支持（SSE，事件形状
+  与 `/v1/chat/completions` 一致，每个 chunk 带 session_id 供续聊）：
+  provider 模型逐段流出（回退规则与整段通道共用 `_provider_chat_pieces`），
+  Copilot 网页模型走 `updates()` 逐段产出、续聊时跳过上一轮答案残留前缀
+  （`skip_previous_prefix`）。旧服务（无流式）自动按整段 JSON 兜底。
+  测试：test_plain_chat_stream 11 例 + test_cli 流式 6 例。
 
 ### Changed
 - 
