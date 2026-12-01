@@ -6,6 +6,17 @@
 ## [Unreleased]
 
 ### Added
+- 
+
+### Changed
+- 
+
+### Fixed
+- 
+
+## [0.12.0-beta.52] - 2026-12-01
+
+### Added
 - **CLI `chat` 子命令（交互式对话 REPL）**：直连本地服务持续多轮对话
   （普通对话模式，与 WebUI 同一份会话）；`/new` 起新会话、`/exit` 退出、
   `--session` 续接已有会话；连不上服务给明确报错。测试：test_cli 假服务
@@ -17,7 +28,7 @@
   REPL 退出后保留（-NoExit / /K）方便回看。顺带修复该动作缺的 `import sys`。
 
 ### Fixed
-- 
+-
 
 ## [0.12.0-beta.51] - 2026-12-01
 
