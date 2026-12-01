@@ -106,6 +106,46 @@ class CliTests(unittest.TestCase):
         rc = cli.main(["--url", f"http://127.0.0.1:{port}", "status"])
         self.assertEqual(rc, 1, "连不上时应返回非零退出码")
 
+    def test_chat_repl_roundtrip(self):
+        """chat REPL：输入 → 发普通对话 → 打印回答；/new 清会话；/exit 退出。"""
+        import builtins
+        import io
+        from contextlib import redirect_stdout
+
+        lines = iter(["你好", "/new", "第二条", "/exit"])
+        out = io.StringIO()
+        orig_input = builtins.input
+        builtins.input = lambda prompt="": next(lines)
+        try:
+            with redirect_stdout(out):
+                rc = cli.main(["--url", self.url, "chat"])
+        finally:
+            builtins.input = orig_input
+        self.assertEqual(rc, 0)
+        text = out.getvalue()
+        self.assertIn("收到 你好", text)
+        self.assertIn("收到 第二条", text)
+
+    def test_chat_rejects_empty_stub_unreachable(self):
+        import builtins
+        import io
+        from contextlib import redirect_stderr
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        lines = iter(["你好"])
+        orig_input = builtins.input
+        builtins.input = lambda prompt="": next(lines)
+        err = io.StringIO()
+        try:
+            with redirect_stderr(err):
+                rc = cli.main(["--url", f"http://127.0.0.1:{port}", "chat"])
+        finally:
+            builtins.input = orig_input
+        self.assertEqual(rc, 1)
+        self.assertIn("连不上服务", err.getvalue())
+
     def test_pyproject_declares_entry_point(self):
         data = tomllib.loads((BASE / "pyproject.toml").read_text(encoding="utf-8"))
         self.assertEqual(data["project"]["scripts"]["gantry"], "gantry.cli:main")
