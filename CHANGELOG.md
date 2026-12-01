@@ -12,6 +12,14 @@
 - 
 
 ### Fixed
+- **提供商通道流式时对话区跳回顶部**：`renderLiveBubble` 贴底用了一次性
+  `scrollTop=scrollHeight`，而 chatlog 的 .msg 是 content-visibility + 估算高度
+  （contain-intrinsic-size 96px）——估算 scrollHeight 远小于真实高度，一次性设置
+  停在"假底部"，视觉上回到顶部附近，用户要手动滚回底部看最新内容。改成走
+  pinChatBottom 的 1.5s 反复贴底（用户滚轮/触摸时立即让位）。Copilot 网页通道
+  气泡不常出现所以没暴露，提供商通道全程流式必现。
+
+### Fixed
 - 
 
 ## [0.12.0-beta.48] - 2026-11-30
