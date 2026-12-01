@@ -6,6 +6,17 @@
 ## [Unreleased]
 
 ### Added
+- 
+
+### Changed
+- 
+
+### Fixed
+- 
+
+## [0.12.0-beta.51] - 2026-12-01
+
+### Added
 - **托盘菜单「打开 CLI」**：在安装目录直接开一个终端（Windows Terminal 优先，
   退回 PowerShell/cmd），方便用 `start.py` / `scripts/update.py` / `scripts/rollback.py`
   等命令行操作服务；三语文案，菜单结构与文案长度测试同步更新。
@@ -14,7 +25,7 @@
 - 
 
 ### Fixed
-- 
+-
 
 ## [0.12.0-beta.50] - 2026-11-30
 
