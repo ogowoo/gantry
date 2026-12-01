@@ -65,7 +65,7 @@ class MenuTests(unittest.TestCase):
 
     def test_menu_has_required_actions(self):
         actions = {a for a, _ in self._flat(self.tray.default_menu(self.t))}
-        for need in ("open_webui", "start_browser", "restart", "quit_tray", "shutdown",
+        for need in ("open_webui", "open_cli", "start_browser", "restart", "quit_tray", "shutdown",
                      "open_logs", "open_data", "lang_zh", "lang_en"):
             self.assertIn(need, actions, f"托盘菜单缺少 {need}")
 
