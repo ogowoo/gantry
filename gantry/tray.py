@@ -913,17 +913,22 @@ class Tray:
         wt = shutil.which("wt.exe")
         if wt:
             try:
-                # cmd /K：REPL 出错/退出后窗口保留，能回看最后一段输出；
-                # wt 把其余参数拼成一条命令交给默认 shell（cmd）执行
-                inner = " ".join(f'"{a}"' if (" " in a) else a for a in chat_args)
-                subprocess.Popen([wt, "-d", root, "cmd.exe", "/K", f'"{inner}"'])  # noqa: S603
+                # cmd /K：REPL 出错/退出后窗口保留，能回看最后一段输出。
+                # ⚠ 参数必须作为独立 argv 元素传下去，由各层（Popen/wt/cmd）
+                # 自己加引号：曾把整条命令预包成 f'"{inner}"' 一个参数，
+                # 穿过三层后被 cmd 当成「带引号的单个程序名」执行（实测报
+                # '...is not recognized'）。这里也不给 wt 传命令名再拼 /K
+                # ——cmd.exe /K 是 wt 命令行的一部分，由 wt 负责拼接引号。
+                subprocess.Popen([wt, "-d", root, "cmd.exe", "/K"] + chat_args)  # noqa: S603
                 return
             except Exception:                           # noqa: BLE001 - 别名失效就退回下一档
                 log.info("托盘：wt.exe 启动失败，退回 PowerShell/cmd", exc_info=True)
         shell = shutil.which("pwsh.exe") or shutil.which("powershell.exe")
         if shell:
-            quoted = " ".join(f'"{a}"' for a in chat_args)
-            subprocess.Popen([shell, "-NoExit", "-Command", quoted], cwd=root,  # noqa: S603
+            # PowerShell 调用运算符 + 单引号包路径（PS 单引号是字面量）
+            ps_line = "& " + " ".join(f"'{a}'" if (" " in a or not a) else a
+                                      for a in chat_args)
+            subprocess.Popen([shell, "-NoExit", "-Command", ps_line], cwd=root,  # noqa: S603
                              creationflags=subprocess.CREATE_NEW_CONSOLE)
             return
         subprocess.Popen(["cmd.exe", "/K"] + chat_args, cwd=root,   # noqa: S603

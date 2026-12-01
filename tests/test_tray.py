@@ -810,6 +810,32 @@ class OpenCliTests(unittest.TestCase):
         self.assertEqual(args[2], str(py), "CLI 必须用有控制台的 python.exe")
         self.assertEqual(args[3:], ["-m", "gantry.cli", "chat"])
 
+    def test_open_cli_wt_branch_passes_separate_args(self):
+        """Windows Terminal 分支：参数必须是独立 argv 元素，不能预包成带引号的
+        整串——曾把整条命令包成一个参数，穿过 Popen→wt→cmd 后被当成
+        「带引号的单个程序名」执行（实测 '...is not recognized'）。"""
+        import tempfile
+        from unittest import mock
+
+        from gantry import tray as tray_mod
+
+        tmp = Path(tempfile.mkdtemp(prefix="gantry_cli_"))
+        py = tmp / "python.exe"
+        py.write_text("")
+        t = tray_mod.Tray(port=9, root=ROOT)
+        fake_wt = str(tmp / "wt.exe")
+        which = lambda name: fake_wt if name == "wt.exe" else None
+        with mock.patch.object(tray_mod.sys, "executable", str(py)), \
+                mock.patch("shutil.which", side_effect=which), \
+                mock.patch("subprocess.Popen") as popen:
+            t._a_open_cli()
+        args = popen.call_args[0][0]
+        self.assertEqual(args[:2], [fake_wt, "-d"], "wt 要带上工作目录")
+        self.assertEqual(args[3:5], ["cmd.exe", "/K"], "退出后窗口保留（cmd /K）")
+        self.assertEqual(args[5:], [str(py), "-m", "gantry.cli", "chat"])
+        for i, a in enumerate(args):
+            self.assertNotIn('"', a, f"argv[{i}] 不许带字面引号（各层自己加）: {a!r}")
+
 
 if __name__ == "__main__":
     unittest.main()
