@@ -12,6 +12,17 @@
 - 
 
 ### Fixed
+- 
+
+## [0.12.0-beta.50] - 2026-11-30
+
+### Added
+- 
+
+### Changed
+- 
+
+### Fixed
 - **普通对话（chat 模式）提供商回答非流式**：`provider_session_chat` 原先一次性
   `provider.complete()`——回答整段到齐才写库，界面上"等半天整段弹出"。现在与
   Agent 回合同款：优先 `provider.stream()`、边收边写 answer_preview（150ms 节流
