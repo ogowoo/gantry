@@ -12,7 +12,14 @@
 - 
 
 ### Fixed
-- 
+- **普通对话（chat 模式）提供商回答非流式**：`provider_session_chat` 原先一次性
+  `provider.complete()`——回答整段到齐才写库，界面上"等半天整段弹出"。现在与
+  Agent 回合同款：优先 `provider.stream()`、边收边写 answer_preview（150ms 节流
+  + 收尾必推完整文本，经 SSE 推到前端即 DSH 式逐字流）；流式不可用且一个增量
+  都没收到时才退回非流式。开关 `stream_provider_chat`（默认跟随
+  `stream_provider_agent`）。回归测试 test_provider_chat_stream 5 条。
+- **segment.py SAM2 报错被上游回滚**（beta.49 发布红）：上游同步覆盖了"确认安装
+  后再用 provider=sam2"指引，重新补上（test_image_agent_p3 同款断言在两边都在）。
 
 ## [0.12.0-beta.49] - 2026-11-30
 

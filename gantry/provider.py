@@ -316,8 +316,47 @@ async def provider_session_chat(sid: str, content: str, model_id: str,
                     break
         b.runtime_update(sid, phase="api_sending", detail=f"正在调用 {pm[0]} API",
                          prompt_preview=content, answer_preview="")
+
+        async def _call() -> str:
+            """优先流式（边收边写 answer_preview，SSE 推到界面就是 DSH 那种逐字流）；
+            流式不可用且**一个增量都没收到**时退回非流式 complete()——已收到内容
+            再重发会重复计费、也可能拿到两份不同回答。与 Agent 回合的 _call 同款。"""
+            stream_on = bool(b.CFG.get("stream_provider_chat",
+                                       b.CFG.get("stream_provider_agent", True)))
+            if not stream_on or not hasattr(provider, "stream"):
+                return await provider.complete(pm[1], history)
+            chunks: list[str] = []
+            last_push = 0.0
+            try:
+                async for piece in provider.stream(pm[1], history):
+                    if not piece:
+                        continue
+                    chunks.append(piece)
+                    now = time.monotonic()
+                    # 节流：最多每 150ms 写一次 runtime，避免高频推送
+                    if now - last_push >= 0.15:
+                        last_push = now
+                        b.runtime_update(sid, phase="api_streaming",
+                                         detail=f"{pm[0]} API 正在流式返回…",
+                                         answer_preview="".join(chunks)[-12000:])
+            except (b.providers_mod.ProviderError,
+                    b.providers_mod.ProviderUnavailable) as exc:
+                if chunks:
+                    raise
+                b.log(f"提供商流式不可用，退回非流式：{exc}")
+                return await provider.complete(pm[1], history)
+            text = "".join(chunks)
+            if not text.strip():
+                b.log("提供商流式返回为空，退回非流式")
+                return await provider.complete(pm[1], history)
+            # 收尾必推完整文本：节流可能让最后一次增量没发出去，预览会停在半截
+            b.runtime_update(sid, phase="api_streaming",
+                             detail=f"{pm[0]} API 流式返回完成",
+                             answer_preview=text[-12000:])
+            return text
+
         try:
-            answer = await provider.complete(pm[1], history)
+            answer = await _call()
         except b.providers_mod.ProviderUnavailable as exc:
             raise b.CopilotRateLimited(str(exc), window_seconds=0) from exc
         current = b.AGENT_SESSIONS.get(sid)
