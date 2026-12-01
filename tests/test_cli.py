@@ -62,9 +62,11 @@ class Stub(BaseHTTPRequestHandler):
         body = self.rfile.read(n) if n else b"{}"
         data = json.loads(body or b"{}")
         if self.path == "/v1/agent/completions":
-            # 回显带上 model：断言 REPL 里 /model 切换真的进了请求体
+            # 回显带上 model/workspace：断言 REPL 里 /model、/workspace 真的进了请求体
             reply = ("收到 " + data["messages"][0]["content"]
                      + "[" + data.get("model", "") + "]")
+            if data.get("workspace"):
+                reply += "(ws=" + data["workspace"] + ")"
             if data.get("stream"):
                 # SSE：先发一条心跳注释行，再分片流出（Connection: close
                 # 让 HTTP/1.1 客户端读到 EOF 结束）
@@ -344,6 +346,57 @@ class ChatCommandTests(unittest.TestCase):
         rc, text = self._run_chat(["/model", "", "你好", "/exit"])
         self.assertEqual(rc, 0)
         self.assertIn("收到 你好[copilot-auto]", text, "空行取消选择后正常聊天")
+
+    def test_workspace_show_default(self):
+        rc, text = self._run_chat(["/workspace", "/exit"])
+        self.assertEqual(rc, 0)
+        self.assertIn("当前工作区：（服务默认）", text)
+
+    def test_workspace_set_goes_into_next_turn(self):
+        """/workspace 设置后：下一轮请求体要带 workspace（服务端只在建会话时认）。"""
+        rc, text = self._run_chat([r"/workspace D:\proj", "你好", "/exit"])
+        self.assertEqual(rc, 0)
+        self.assertIn(r"工作区已设置：D:\proj", text)
+        self.assertIn(r"收到 你好[copilot-auto](ws=D:\proj)", text,
+                      "工作区要进请求体")
+
+
+class CliI18nTests(unittest.TestCase):
+    """CLI 三语：键齐全（与托盘同一套判定），--lang 生效。"""
+
+    def _run_chat(self, lines, extra_args=None):
+        import builtins
+        import io
+        from contextlib import redirect_stdout
+
+        out = io.StringIO()
+        it = iter(lines)
+        orig_input = builtins.input
+        builtins.input = lambda prompt="": next(it)
+        try:
+            with redirect_stdout(out):
+                rc = cli.main(["--url", _stub_url(), "chat"] + list(extra_args or []))
+        finally:
+            builtins.input = orig_input
+        return rc, out.getvalue()
+
+    def test_all_langs_complete(self):
+        keys = set(cli.CLI_TEXT["zh"])
+        self.assertEqual(keys, set(cli.CLI_TEXT["tw"]), "繁中缺词条")
+        self.assertEqual(keys, set(cli.CLI_TEXT["en"]), "英文缺词条")
+
+    def test_lang_en_banner_and_switch(self):
+        rc, text = self._run_chat(["/model", "2", "/exit"], extra_args=["--lang", "en"])
+        self.assertEqual(rc, 0)
+        self.assertIn("gantry chat — model copilot-auto", text, "英文横幅")
+        self.assertIn("Model switched: gpt-5.6-sol", text, "英文切换提示")
+
+    def test_lang_tw_switch_and_workspace(self):
+        rc, text = self._run_chat(["/model", "2", "/workspace", "/exit"],
+                                  extra_args=["--lang", "tw"])
+        self.assertEqual(rc, 0)
+        self.assertIn("模型已切換：gpt-5.6-sol", text, "繁中切换提示")
+        self.assertIn("目前工作區", text, "繁中工作区提示")
 
 
 class SseParseTests(unittest.TestCase):

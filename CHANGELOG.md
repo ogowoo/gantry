@@ -13,6 +13,13 @@
   切换（WebUI 复制的会话 ID 原样可用）；`/status` 服务健康；`/help` 命令清单。
   模型列表来自 `/v1/models`（与 WebUI 同源，含 API 提供商模型）。
   测试：ModelPickTests 7 例 + ChatCommandTests 9 例（test_cli 共 31 例）。
+- **CLI 三语（zh/tw/en）+ `/workspace` 命令**：语言判定与托盘同一套
+  （config `ui.language` > `GANTRY_LANG` > Windows 界面语言，复用
+  `gantry.tray.detect_lang`），也可 `--lang en` 显式指定（子命令前后都可写）；
+  所有子命令的文案与 argparse 帮助全部进 `CLI_TEXT` 三语表。
+  `/workspace` 查看当前工作区、`/workspace <路径>` 设置（服务端只在会话
+  创建时认 workspace，设置后自动起新会话）；`chat --workspace` 启动参数同义。
+  测试：CliI18nTests 3 例（键齐全/英/繁）+ workspace 2 例。
 - **CLI chat 流式输出（默认开）**：`--no-stream` 关。服务端给
   `/v1/agent/completions` 普通对话分支加 `stream:true` 支持（SSE，事件形状
   与 `/v1/chat/completions` 一致，每个 chunk 带 session_id 供续聊）：
