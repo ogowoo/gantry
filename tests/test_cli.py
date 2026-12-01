@@ -66,13 +66,15 @@ class Stub(BaseHTTPRequestHandler):
             reply = ("收到 " + data["messages"][0]["content"]
                      + "[" + data.get("model", "") + "]")
             if data.get("stream"):
-                # SSE：分片流出（Connection: close 让 HTTP/1.1 客户端读到 EOF 结束）
+                # SSE：先发一条心跳注释行，再分片流出（Connection: close
+                # 让 HTTP/1.1 客户端读到 EOF 结束）
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.close_connection = True
+                self.wfile.write(b": keepalive\n\n")
                 chunks = [
                     {"session_id": "s1",
                      "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}]},
@@ -304,6 +306,8 @@ class ChatCommandTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("收到 你好[copilot-auto]", text, "流式分片要拼出完整回复")
         self.assertNotIn("data: ", text, "SSE 行格式不能漏到终端")
+        self.assertNotIn("keepalive", text, "心跳注释行不能漏到终端")
+        self.assertIn("（等待服务回复…）", text, "首段内容到达前要显示等待提示")
 
     def test_no_stream_uses_whole_reply(self):
         rc, text = self._run_chat(["你好", "/exit"], extra_args=["--no-stream"])

@@ -23,7 +23,7 @@ from gantry import bridge as b                     # noqa: E402 - 必须先于 a
 from gantry.session_store import SessionStore      # noqa: E402
 
 from gantry.agentrun import plain_chat_stream_turn, skip_previous_prefix  # noqa: E402
-from gantry.api import stream_plain_completions                            # noqa: E402
+from gantry.api import stream_plain_completions, heartbeat_stream         # noqa: E402
 
 
 def run(coro):
@@ -136,6 +136,64 @@ class SseRouteTests(unittest.TestCase):
 async def _drain(agen, out):
     async for line in agen:
         out.append(line)
+
+
+class HeartbeatTests(unittest.TestCase):
+    """heartbeat_stream：空窗插 `: keepalive`、顺序保持、异常穿透、快流不发心跳。"""
+
+    def test_keepalive_between_slow_parts(self):
+        async def slow():
+            await asyncio.sleep(0.12)
+            yield "a"
+            await asyncio.sleep(0.12)
+            yield "b"
+
+        async def collect():
+            out = []
+            async for line in heartbeat_stream(slow(), interval=0.05):
+                out.append(line)
+            return out
+
+        out = run(collect())
+        self.assertIn(": keepalive\n\n", out, "空窗期要有心跳")
+        self.assertEqual([x for x in out if x != ": keepalive\n\n"], ["a", "b"],
+                         "内容顺序不能被心跳打乱")
+
+    def test_fast_stream_has_no_keepalive(self):
+        async def fast():
+            yield "a"
+
+        async def collect():
+            return [x async for x in heartbeat_stream(fast(), interval=5.0)]
+
+        self.assertEqual(run(collect()), ["a"])
+
+    def test_generator_error_propagates(self):
+        async def bad():
+            yield "x"
+            raise RuntimeError("boom")
+
+        async def collect():
+            out = []
+            try:
+                async for line in heartbeat_stream(bad(), interval=0.05):
+                    out.append(line)
+            except RuntimeError as exc:
+                return str(exc), out
+
+        msg, out = run(collect())
+        self.assertEqual(msg, "boom", "生成器异常必须穿透，不能变成无限心跳")
+        self.assertEqual(out, ["x"], "异常前已产出的内容不能丢")
+
+    def test_empty_generator_ends_cleanly(self):
+        async def empty():
+            if False:                    # noqa: B018 - 模拟空生成器
+                yield "x"
+
+        async def collect():
+            return [x async for x in heartbeat_stream(empty(), interval=0.05)]
+
+        self.assertEqual(run(collect()), [])
 
 
 class ProviderStreamTurnTests(unittest.TestCase):

@@ -18,7 +18,10 @@
   provider 模型逐段流出（回退规则与整段通道共用 `_provider_chat_pieces`），
   Copilot 网页模型走 `updates()` 逐段产出、续聊时跳过上一轮答案残留前缀
   （`skip_previous_prefix`）。旧服务（无流式）自动按整段 JSON 兜底。
-  测试：test_plain_chat_stream 11 例 + test_cli 流式 6 例。
+  空窗期服务发 `: keepalive` 心跳（15s，`heartbeat_stream`），CLI 读超时
+  收紧到 60s——没有心跳时阻塞读会卡满整个 HTTP 超时，Ctrl+C 无法送达
+  （用户实测"终止不了"）；CLI 首段内容到达前显示「等待服务回复…」。
+  测试：test_plain_chat_stream 15 例 + test_cli 流式 6 例。
 
 ### Changed
 - 

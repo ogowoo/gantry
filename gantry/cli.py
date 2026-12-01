@@ -191,9 +191,14 @@ def _stream_chat_turn(c, body: dict, args) -> tuple[str, bool]:
     连接失败抛 httpx.ConnectError（调用方统一报"连不上服务"）；
     读超时/坏流只在行内提示，不回滚会话。服务端没走 SSE（旧版本）时
     自动按整段 JSON 兜底，CLI 兼容新老服务。
+
+    读超时收紧到 60s（服务端 15s 发一次 `: keepalive` 心跳会不断重置它）：
+    没有心跳时一次阻塞读最长能卡满整个 HTTP 超时，Ctrl+C 的 KeyboardInterrupt
+    要等读返回才能送达——表现就是"Ctrl+C 终止不了"（用户实测）。
     """
     sid = str(body.get("session_id") or "")
-    with c.stream("POST", "/v1/agent/completions", json=body) as resp:
+    with c.stream("POST", "/v1/agent/completions", json=body,
+                  timeout=60.0) as resp:
         if resp.status_code >= 400:
             print(f"（HTTP {resp.status_code}: {resp.read().decode('utf-8', 'replace')[:200]}）",
                   file=sys.stderr)
@@ -210,8 +215,16 @@ def _stream_chat_turn(c, body: dict, args) -> tuple[str, bool]:
             print("\n" + content.strip())
             return sid, True
         started = False
+        waiting_shown = False
         try:
             for line in resp.iter_lines():
+                line = str(line or "")
+                if line.startswith(":"):
+                    # 服务端心跳：首段内容到达前给个"还在等"的提示
+                    if not started and not waiting_shown:
+                        print("（等待服务回复…）", end="", flush=True)
+                        waiting_shown = True
+                    continue
                 ev = parse_sse_event(line)
                 if ev is None:
                     continue
@@ -232,10 +245,10 @@ def _stream_chat_turn(c, body: dict, args) -> tuple[str, bool]:
                     sys.stdout.write(piece)
                     sys.stdout.flush()
         except httpx.ReadTimeout:
-            print("\n（流式读超时：服务可能仍在生成，可稍后重试）")
+            print("\n（60 秒没有响应：服务可能卡住，或旧版服务没有心跳。Ctrl+C 可退出）")
         except Exception as exc:                 # noqa: BLE001
             print(f"\n（流式读取失败：{exc}）", file=sys.stderr)
-        if started:
+        if started or waiting_shown:
             print()
     return sid, True
 

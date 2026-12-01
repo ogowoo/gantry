@@ -99,19 +99,74 @@ async def stream_response(req, prompt):
         yield sse("[DONE]")
 
 
+class _PumpError:
+    def __init__(self, exc: BaseException) -> None:
+        self.exc = exc
+
+
+async def _pump_into(agen, q: "asyncio.Queue", end: object) -> None:
+    try:
+        async for part in agen:
+            await q.put(part)
+        await q.put(end)
+    except asyncio.CancelledError:
+        raise
+    except BaseException as exc:      # 生成器异常必须传出去，不能静默吞掉
+        await q.put(_PumpError(exc))
+
+
+async def heartbeat_stream(agen, interval: float = 15.0):
+    """给 SSE 流插空窗心跳：底层生成器安静超过 interval 秒就发一条
+    `: keepalive` 注释行（SSE 规范里客户端必须忽略注释行）。
+
+    为什么需要：CLI/脚本客户端的 recv 阻塞在读上，Ctrl+C 的 KeyboardInterrupt
+    要等读返回才能送达；没有心跳时一次读最长能卡满整个 HTTP 超时（900s），
+    表现就是「Ctrl+C 终止不了、终端像死了一样」。心跳每 interval 秒唤醒一次
+    客户端读，信号即可送达，客户端也能借它显示「仍在等待」。
+
+    生成器在独立任务里跑：wait_for 超时取消的是「等下一个」这个等待，
+    不是生成器本身（取消生成器会把它杀掉，整条流就断了）。
+    """
+    q: asyncio.Queue = asyncio.Queue()
+    _END = object()
+    pump = asyncio.ensure_future(_pump_into(agen, q, _END))
+    try:
+        while True:
+            try:
+                item = await asyncio.wait_for(q.get(), timeout=interval)
+            except asyncio.TimeoutError:
+                yield ": keepalive\n\n"
+                continue
+            if item is _END:
+                break
+            if isinstance(item, _PumpError):
+                raise item.exc
+            yield item
+    finally:
+        pump.cancel()
+        try:
+            await pump
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001 - 收尾取消
+            pass
+
+
 async def stream_plain_completions(req):
     """/v1/agent/completions 普通对话分支的流式版：Session 绑定，逐段 SSE。
 
     事件形状与 /v1/chat/completions 一致（OpenAI chunk + [DONE]），每个
     chunk 额外带 session_id——CLI 续聊要知道服务给会话起的 ID（首条消息
     无 session_id 时由服务生成），不然下一轮会开出一个新会话。
+    空窗期经 heartbeat_stream 发 `: keepalive`（见其注释）。
     """
     rid = "chatcmpl-" + uuid.uuid4().hex
     created = int(time.time())
     sid = req.session_id or ("task-" + uuid.uuid4().hex[:12])
     try:
         first = True
-        async for part in b.plain_chat_stream_turn(req, sid=sid):
+        async for part in heartbeat_stream(b.plain_chat_stream_turn(req, sid=sid)):
+            if part.startswith(":"):
+                yield part                 # keepalive 注释行
+                continue
             if first:
                 yield sse({
                     "id": rid,
