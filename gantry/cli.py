@@ -95,16 +95,95 @@ def cmd_run(args) -> int:
     return 0
 
 
+def _model_rows(data: Any) -> list[dict]:
+    """从 /v1/models 响应里取 {id, description, available} 行。"""
+    return [m for m in ((data or {}).get("data") or []) if m.get("id")]
+
+
+def format_models(models: list[dict], current: str) -> str:
+    """编号列出模型，当前模型打 *；不可用（如未配 API Key）标注出来。"""
+    lines = []
+    for i, m in enumerate(models, 1):
+        mark = "*" if m.get("id") == current else " "
+        desc = str(m.get("description") or "")[:40]
+        avail = "" if m.get("available", True) else "（不可用）"
+        lines.append(f" {mark}{i:>3}. {m['id']}  {desc}{avail}".rstrip())
+    return "\n".join(lines) or "（服务未返回任何模型）"
+
+
+def pick_model(models: list[dict], spec: str, current: str) -> tuple[str | None, str]:
+    """按 序号 / 完整 id / 前缀 / 包含 匹配模型。返回 (模型 id 或 None, 提示语)。"""
+    ids = [str(m.get("id") or "") for m in models]
+    if spec.isdigit():
+        i = int(spec)
+        if 1 <= i <= len(ids):
+            return ids[i - 1], f"模型已切换：{ids[i - 1]}"
+        return None, f"序号越界（1~{len(ids)}，用 /model 查看）"
+    if spec in ids:
+        return spec, f"模型已切换：{spec}"
+    for m in ids:
+        if m.startswith(spec):
+            return m, f"模型已切换：{m}"
+    for m in ids:
+        if spec.lower() in m.lower():
+            return m, f"模型已切换：{m}"
+    return None, f"没有匹配的模型：{spec}（用 /model 查看全部）"
+
+
+def format_sessions(rows: list[dict], current: str) -> str:
+    """编号列出最近会话，当前会话打 *。"""
+    lines = []
+    for i, s in enumerate(rows[:10], 1):
+        mark = "*" if str(s.get("id") or "") == current else " "
+        lines.append(f" {mark}{i:>3}. {str(s.get('id') or '')[:24]:<24} "
+                     f"{str(s.get('state') or '')[:10]:<10} "
+                     f"{str(s.get('title') or '')[:50]}")
+    return "\n".join(lines) or "（没有会话）"
+
+
+def pick_session(rows: list[dict], spec: str, current: str) -> tuple[str | None, str]:
+    """按 序号 选会话，或直接把 spec 当会话 ID（WebUI 里复制的 id 也能用）。"""
+    if spec.isdigit():
+        i = int(spec)
+        if 1 <= i <= len(rows):
+            sid = str(rows[i - 1].get("id") or "")
+            if not sid:
+                return None, "该行没有会话 ID"
+            return sid, f"会话已切换：{sid}"
+        return None, f"序号越界（1~{len(rows)}，用 /session 查看）"
+    return spec, f"会话已切换：{spec}"
+
+
+def format_health(d: dict) -> str:
+    return (f"服务: {d.get('status')} · 忙碌: {d.get('busy')} · "
+            f"Copilot: {d.get('browser_state')}（ready={d.get('copilot_ready')}）")
+
+
+def _chat_help() -> str:
+    return ("命令：\n"
+            "  /model            列出可用模型（当前打 *）\n"
+            "  /model <id|序号>   切换模型（本 REPL 内生效；支持前缀/包含匹配）\n"
+            "  /session          列出最近会话\n"
+            "  /session <id|序号> 切换会话（后续消息续接该会话）\n"
+            "  /status           服务健康状态\n"
+            "  /new              下一条消息起新会话\n"
+            "  /exit             退出")
+
+
 def cmd_chat(args) -> int:
     """交互式对话（REPL）：直连本地服务的普通对话模式，与 WebUI 同一份会话。
 
     每轮回复是整段返回（/v1/agent/completions 是同步接口），想要逐字流用 WebUI。
-    命令：/new 起新会话；/exit（或 Ctrl+C）退出。
+    命令：/model 选模型、/session 切会话、/status 服务状态、/new 新会话、
+    /help 帮助、/exit（或 Ctrl+C）退出。
     """
     sid = str(getattr(args, "session", "") or "")
     model = args.model
     print(f"gantry chat — 模型 {model}" + (f"，续接会话 {sid}" if sid else ""))
-    print("输入消息回车发送；/new 起新会话；/exit 或 Ctrl+C 退出")
+    print("输入消息回车发送。/model 选模型 · /session 切会话 · /status 状态 · "
+          "/new 新会话 · /help 帮助 · /exit 退出")
+    _models: list[dict] = []
+    _sessions: list[dict] = []
     with _client(args) as c:
         while True:
             try:
@@ -119,6 +198,47 @@ def cmd_chat(args) -> int:
             if line == "/new":
                 sid = ""
                 print("（下一条消息起新会话）")
+                continue
+            if line == "/help":
+                print(_chat_help())
+                continue
+            if line == "/status":
+                try:
+                    print(format_health(_get(c, "/health")))
+                except httpx.HTTPError as exc:
+                    print(f"（拿不到服务状态：{exc}）")
+                continue
+            if line == "/model" or line.startswith("/model "):
+                spec = line[len("/model"):].strip()
+                if not _models:
+                    try:
+                        _models = _model_rows(_get(c, "/v1/models"))
+                    except httpx.HTTPError as exc:
+                        print(f"（拿不到模型列表：{exc}）")
+                        continue
+                if not spec:
+                    print(format_models(_models, model))
+                    continue
+                new_model, msg = pick_model(_models, spec, model)
+                print(msg)
+                if new_model:
+                    model = new_model
+                continue
+            if line == "/session" or line.startswith("/session "):
+                spec = line[len("/session"):].strip()
+                if not _sessions:
+                    try:
+                        _sessions = _get(c, "/v1/agent/sessions").get("sessions") or []
+                    except httpx.HTTPError as exc:
+                        print(f"（拿不到会话列表：{exc}）")
+                        continue
+                if not spec:
+                    print(format_sessions(_sessions, sid))
+                    continue
+                new_sid, msg = pick_session(_sessions, spec, sid)
+                print(msg)
+                if new_sid:
+                    sid = new_sid
                 continue
             body = {"model": model, "stream": False, "agent_mode": False,
                     "messages": [{"role": "user", "content": line}]}
@@ -204,8 +324,7 @@ def cmd_status(args) -> int:
     if args.json:
         print(json.dumps(d, ensure_ascii=False, indent=2))
     else:
-        print(f"服务: {d.get('status')} · 忙碌: {d.get('busy')} · "
-              f"Copilot: {d.get('browser_state')}（ready={d.get('copilot_ready')}）")
+        print(format_health(d))
     return 0
 
 

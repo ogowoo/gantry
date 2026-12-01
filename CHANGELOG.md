@@ -6,7 +6,12 @@
 ## [Unreleased]
 
 ### Added
-- 
+- **CLI chat REPL 内命令**：`/model` 列出可用模型（当前打 `*`、未配 Key 标
+  「不可用」）与 `/model <id|序号|前缀|包含>` 切换（后续消息直接进请求体）；
+  `/session` 列出最近会话与 `/session <id|序号>` 切换（WebUI 复制的会话 ID
+  原样可用）；`/status` 服务健康；`/help` 命令清单。模型列表来自 `/v1/models`
+  （与 WebUI 同源，含 API 提供商模型）。测试：ModelPickTests 7 例 +
+  ChatCommandTests 5 例（test_cli 共 21 例）。
 
 ### Changed
 - 

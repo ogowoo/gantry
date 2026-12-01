@@ -35,10 +35,19 @@ class Stub(BaseHTTPRequestHandler):
         if self.path == "/health":
             return self._send({"status": "ok", "busy": False, "browser_state": "idle",
                                "copilot_ready": False})
+        if self.path == "/v1/models":
+            return self._send({"object": "list", "data": [
+                {"id": "copilot-auto", "description": "自动", "available": True},
+                {"id": "gpt-5.6-sol", "description": "深度思考", "available": True},
+                {"id": "deepseek/deepseek-chat", "description": "未配 Key", "available": False},
+            ]})
         if self.path == "/v1/agent/tools":
             return self._send({"tools": [{"name": "read_text"}, {"name": "pwsh"}]})
         if self.path == "/v1/agent/sessions":
-            return self._send({"sessions": [{"id": "s1", "state": "completed", "title": "甲"}]})
+            return self._send({"sessions": [
+                {"id": "s1", "state": "completed", "title": "甲"},
+                {"id": "task-abcd", "state": "ready", "title": "乙任务"},
+            ]})
         if self.path == "/v1/plugins":
             return self._send({"plugins": [{"name": "mcp", "status": "loaded",
                                             "enabled": True, "description": "MCP"}]})
@@ -53,24 +62,34 @@ class Stub(BaseHTTPRequestHandler):
         body = self.rfile.read(n) if n else b"{}"
         data = json.loads(body or b"{}")
         if self.path == "/v1/agent/completions":
-            return self._send({"choices": [{"message": {"content": "收到 " + data["messages"][0]["content"]}}],
+            # 回显带上 model：断言 REPL 里 /model 切换真的进了请求体
+            return self._send({"choices": [{"message": {"content":
+                                "收到 " + data["messages"][0]["content"]
+                                + "[" + data.get("model", "") + "]"}}],
                                "agent_steps": [{"step": 1}], "session_id": "s1",
                                "workspace": "ws"})
         self.send_error(404)
 
 
+_SRV: dict = {}
+
+
+def _stub_url() -> str:
+    """假服务地址：第一次调用时启动，之后复用（进程内共享，类加载顺序无关）。"""
+    if "url" not in _SRV:
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+        _SRV["srv"] = srv
+        _SRV["url"] = f"http://127.0.0.1:{srv.server_address[1]}"
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return _SRV["url"]
+
+
 class CliTests(unittest.TestCase):
+    # 假服务懒启动一次、进程内共享（unittest 按类名字母序加载，别的测试类可能
+    # 先跑——不能依赖本类的 setUpClass 先执行）。daemon 线程随进程退出，不必 shutdown。
     @classmethod
     def setUpClass(cls):
-        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
-        cls.port = cls.srv.server_address[1]
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
-        cls.url = f"http://127.0.0.1:{cls.port}"
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.srv.shutdown()
-        cls.srv.server_close()
+        cls.url = _stub_url()
 
     def test_parser_accepts_run_options(self):
         ap = cli.build_parser()
@@ -146,6 +165,117 @@ class CliTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("连不上服务", err.getvalue())
 
+
+class ModelPickTests(unittest.TestCase):
+    """/model 的纯函数：列表格式、序号/id/前缀/包含匹配、越界与无匹配。"""
+
+    MODELS = [
+        {"id": "copilot-auto", "description": "自动", "available": True},
+        {"id": "gpt-5.6-sol", "description": "深度思考", "available": True},
+        {"id": "deepseek/deepseek-chat", "description": "未配 Key", "available": False},
+    ]
+
+    def test_format_marks_current_and_unavailable(self):
+        text = cli.format_models(self.MODELS, "gpt-5.6-sol")
+        self.assertIn("*  2. gpt-5.6-sol", text, "当前模型要打 *")
+        self.assertIn("（不可用）", text, "未配 Key 的模型要标注")
+        self.assertNotIn("*  1.", text, "非当前模型不能打 *")
+
+    def test_pick_by_number(self):
+        new, msg = cli.pick_model(self.MODELS, "2", "copilot-auto")
+        self.assertEqual(new, "gpt-5.6-sol")
+        self.assertIn("gpt-5.6-sol", msg)
+
+    def test_pick_by_exact_id(self):
+        new, _ = cli.pick_model(self.MODELS, "deepseek/deepseek-chat", "copilot-auto")
+        self.assertEqual(new, "deepseek/deepseek-chat")
+
+    def test_pick_by_prefix_and_contains(self):
+        new, _ = cli.pick_model(self.MODELS, "gpt", "copilot-auto")
+        self.assertEqual(new, "gpt-5.6-sol")
+        new2, _ = cli.pick_model(self.MODELS, "deepseek", "copilot-auto")
+        self.assertEqual(new2, "deepseek/deepseek-chat")
+
+    def test_pick_out_of_range_and_no_match(self):
+        new, msg = cli.pick_model(self.MODELS, "9", "copilot-auto")
+        self.assertIsNone(new)
+        self.assertIn("越界", msg)
+        new2, msg2 = cli.pick_model(self.MODELS, "不存在的模型", "copilot-auto")
+        self.assertIsNone(new2)
+        self.assertIn("没有匹配", msg2)
+
+    def test_pick_session_by_number_and_direct_id(self):
+        rows = [{"id": "s1", "state": "completed", "title": "甲"},
+                {"id": "task-abcd", "state": "ready", "title": "乙"}]
+        sid, msg = cli.pick_session(rows, "2", "s1")
+        self.assertEqual(sid, "task-abcd")
+        self.assertIn("task-abcd", msg)
+        sid2, _ = cli.pick_session(rows, "task-from-webui", "s1")
+        self.assertEqual(sid2, "task-from-webui",
+                         "直接给的会话 ID（WebUI 复制的）要原样接受")
+        sid3, msg3 = cli.pick_session(rows, "9", "s1")
+        self.assertIsNone(sid3)
+        self.assertIn("越界", msg3)
+
+    def test_format_sessions_marks_current(self):
+        rows = [{"id": "s1", "state": "completed", "title": "甲"}]
+        self.assertIn("*  1. s1", cli.format_sessions(rows, "s1"))
+        self.assertNotIn("*  1.", cli.format_sessions(rows, "other"))
+
+
+class ChatCommandTests(unittest.TestCase):
+    """chat REPL 内命令：/model 列表与切换、/session 切换、/status、/help。"""
+
+    def _run_chat(self, lines):
+        import builtins
+        import io
+        from contextlib import redirect_stdout
+
+        out = io.StringIO()
+        it = iter(lines)
+        orig_input = builtins.input
+        builtins.input = lambda prompt="": next(it)
+        try:
+            with redirect_stdout(out):
+                rc = cli.main(["--url", _stub_url(), "chat"])
+        finally:
+            builtins.input = orig_input
+        return rc, out.getvalue()
+
+    def test_model_list_then_switch_then_turn(self):
+        rc, text = self._run_chat(["/model", "/model gpt", "你好", "/exit"])
+        self.assertEqual(rc, 0)
+        self.assertIn("*  1. copilot-auto", text, "列表要显示并标出当前模型")
+        self.assertIn("模型已切换：gpt-5.6-sol", text, "前缀匹配要命中")
+        self.assertIn("收到 你好[gpt-5.6-sol]", text, "切换后的模型要进请求体")
+
+    def test_model_switch_by_number_and_reject(self):
+        rc, text = self._run_chat(["/model 2", "/model 不存在", "/exit"])
+        self.assertEqual(rc, 0)
+        self.assertIn("模型已切换：gpt-5.6-sol", text)
+        self.assertIn("没有匹配的模型", text)
+
+    def test_session_list_and_switch(self):
+        rc, text = self._run_chat(["/session", "/session 2", "继续", "/exit"])
+        self.assertEqual(rc, 0)
+        self.assertIn("s1", text, "会话列表要显示")
+        self.assertIn("会话已切换：task-abcd", text)
+
+    def test_status_and_help(self):
+        rc, text = self._run_chat(["/status", "/help", "/exit"])
+        self.assertEqual(rc, 0)
+        self.assertIn("服务: ok", text)
+        self.assertIn("/model", text, "帮助要提到 /model")
+
+    def test_new_resets_session(self):
+        rc, text = self._run_chat(["第一条", "/new", "/session", "/exit"])
+        self.assertEqual(rc, 0)
+        self.assertIn("收到 第一条", text)
+        # /new 后 sid 清空：/session 列表里不该再标当前会话
+        self.assertNotIn("*  1. s1", text)
+
+
+class PyprojectTests(unittest.TestCase):
     def test_pyproject_declares_entry_point(self):
         data = tomllib.loads((BASE / "pyproject.toml").read_text(encoding="utf-8"))
         self.assertEqual(data["project"]["scripts"]["gantry"], "gantry.cli:main")
