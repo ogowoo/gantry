@@ -20,6 +20,15 @@
   `/workspace` 查看当前工作区、`/workspace <路径>` 设置（服务端只在会话
   创建时认 workspace，设置后自动起新会话）；`chat --workspace` 启动参数同义。
   测试：CliI18nTests 3 例（键齐全/英/繁）+ workspace 2 例。
+- **CLI 打磨（真正可用的 CLI）**：
+  - `gantry run` 长任务实况进度：POST 放工作线程，主线程连会话 events SSE
+    （`/v1/agent/sessions/{sid}/events`，15s 心跳）画一行原位刷新进度
+    （步数/阶段/详情），Ctrl+C 可中断；非 tty（管道）自动跳过进度；
+  - `gantry version`（服务版本）；`gantry logs [-n N] [-f]` 本地直读日志、
+    `-f` 跟随（服务挂了也能看）；REPL `/clear` 清屏；
+  - 服务端错误正文剥壳（`_http_detail`）：`HTTP 400: {"detail":...}` 现在
+    显示干净的一行原因（含嵌套 message）。
+  测试：CliPolishTests 5 例（test_cli 共 41 例）。
 - **CLI chat 流式输出（默认开）**：`--no-stream` 关。服务端给
   `/v1/agent/completions` 普通对话分支加 `stream:true` 支持（SSE，事件形状
   与 `/v1/chat/completions` 一致，每个 chunk 带 session_id 供续聊）：

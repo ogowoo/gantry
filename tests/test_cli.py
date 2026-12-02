@@ -34,7 +34,8 @@ class Stub(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             return self._send({"status": "ok", "busy": False, "browser_state": "idle",
-                               "copilot_ready": False})
+                               "copilot_ready": False, "name": "Gantry",
+                               "version": "0.0-test"})
         if self.path == "/v1/models":
             return self._send({"object": "list", "data": [
                 {"id": "copilot-auto", "description": "自动", "available": True},
@@ -413,6 +414,69 @@ class SseParseTests(unittest.TestCase):
         self.assertIsNone(cli.parse_sse_event("data: not-json"))
         self.assertIsNone(cli.parse_sse_event("data: 123"))
         self.assertIsNone(cli.parse_sse_event('data: "a string"'))
+
+
+class CliPolishTests(unittest.TestCase):
+    """打磨项：错误剥壳、version、logs 本地直读、/clear。"""
+
+    def test_http_detail_strips_fastapi_detail(self):
+        self.assertEqual(cli._http_detail('{"detail": "不支持的模型: xyz"}'),
+                         "不支持的模型: xyz")
+        self.assertEqual(cli._http_detail('{"detail": {"message": "boom"}}'), "boom")
+        self.assertEqual(cli._http_detail("plain text"), "plain text")
+        self.assertEqual(cli._http_detail(""), "")
+
+    def test_version_against_stub(self):
+        import io
+        from contextlib import redirect_stdout
+
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = cli.main(["--url", _stub_url(), "version"])
+        self.assertEqual(rc, 0)
+        self.assertIn("v0.0-test", out.getvalue())
+
+    def test_logs_reads_local_file(self):
+        import io
+        import tempfile
+        from contextlib import redirect_stdout
+        from unittest import mock
+
+        from gantry import logcfg
+
+        tmp = Path(tempfile.mkdtemp(prefix="gantry_cli_log_"))
+        log_path = tmp / "gantry.log"
+        log_path.write_text("line1\nline2\nline3\n", encoding="utf-8")
+        out = io.StringIO()
+        with mock.patch.object(logcfg, "log_file", return_value=log_path), \
+                redirect_stdout(out):
+            rc = cli.main(["logs", "-n", "2"])
+        self.assertEqual(rc, 0)
+        text = out.getvalue()
+        self.assertIn("line2", text)
+        self.assertIn("line3", text)
+        self.assertNotIn("line1", text, "-n 2 只该显示最后两行")
+
+    def test_logs_missing_file_reports(self):
+        import io
+        import tempfile
+        from contextlib import redirect_stderr
+        from unittest import mock
+
+        from gantry import logcfg
+
+        tmp = Path(tempfile.mkdtemp(prefix="gantry_cli_log_"))
+        err = io.StringIO()
+        with mock.patch.object(logcfg, "log_file", return_value=tmp / "nope.log"), \
+                redirect_stderr(err):
+            rc = cli.main(["logs"])
+        self.assertEqual(rc, 1)
+        self.assertIn("找不到日志文件", err.getvalue())
+
+    def test_clear_command_keeps_repl_usable(self):
+        rc, text = ChatCommandTests._run_chat(None, ["/clear", "你好", "/exit"])
+        self.assertEqual(rc, 0)
+        self.assertIn("收到 你好", text)
 
 
 class PyprojectTests(unittest.TestCase):

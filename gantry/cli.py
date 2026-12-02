@@ -18,6 +18,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import threading
+import time
+import uuid
 
 from .brand import env
 import sys
@@ -76,6 +79,7 @@ CLI_TEXT = {
                  "  /workspace         查看当前工作区\n"
                  "  /workspace <路径>   设置工作区（下一条消息起新会话生效）\n"
                  "  /status            服务健康状态\n"
+                 "  /clear             清屏\n"
                  "  /new               下一条消息起新会话\n"
                  "  /exit              退出"),
         "workspace_default": "（服务默认）",
@@ -115,6 +119,15 @@ CLI_TEXT = {
         "unknown_action": "未知动作: {0}",
         "serve_missing": "找不到服务入口: {0}",
         "serve_deps": "缺少依赖：pip install -r requirements.txt",
+        "version_help": "打印服务版本号",
+        "logs_help": "查看服务日志（本地直读，服务未启动也能用）",
+        "logs_missing": "找不到日志文件：{0}",
+        "logs_n_help": "最后 N 行（默认 30）",
+        "logs_f_help": "跟随模式（实时追加）",
+        "logs_follow_hint": "（跟踪中，Ctrl+C 停止）",
+        "logs_rotated": "（日志已轮转）",
+        "run_interrupted": "已中断。任务在服务端的状态用 gantry sessions 查看。",
+        "run_progress_default": "处理中",
     },
     "tw": {
         "desc": "Gantry 命令列（headless）",
@@ -161,6 +174,7 @@ CLI_TEXT = {
                  "  /workspace         查看目前工作區\n"
                  "  /workspace <路徑>   設定工作區（下一則訊息起新會話生效）\n"
                  "  /status            服務健康狀態\n"
+                 "  /clear             清除畫面\n"
                  "  /new               下一則訊息開新會話\n"
                  "  /exit              離開"),
         "workspace_default": "（服務預設）",
@@ -200,6 +214,15 @@ CLI_TEXT = {
         "unknown_action": "未知動作: {0}",
         "serve_missing": "找不到服務入口: {0}",
         "serve_deps": "缺少依賴：pip install -r requirements.txt",
+        "version_help": "列印服務版本號",
+        "logs_help": "檢視服務日誌（本機直讀，服務未啟動也能用）",
+        "logs_missing": "找不到日誌檔案：{0}",
+        "logs_n_help": "最後 N 行（預設 30）",
+        "logs_f_help": "追蹤模式（即時追加）",
+        "logs_follow_hint": "（追蹤中，Ctrl+C 停止）",
+        "logs_rotated": "（日誌已輪轉）",
+        "run_interrupted": "已中斷。任務在服務端的狀態用 gantry sessions 查看。",
+        "run_progress_default": "處理中",
     },
     "en": {
         "desc": "Gantry CLI (headless)",
@@ -246,6 +269,7 @@ CLI_TEXT = {
                  "  /workspace         Show the current workspace\n"
                  "  /workspace <path>  Set the workspace (takes effect with the next new session)\n"
                  "  /status            Service health\n"
+                 "  /clear             Clear the screen\n"
                  "  /new               Next message starts a new session\n"
                  "  /exit              Quit"),
         "workspace_default": "(service default)",
@@ -288,6 +312,15 @@ CLI_TEXT = {
         "unknown_action": "unknown action: {0}",
         "serve_missing": "service entry not found: {0}",
         "serve_deps": "missing dependencies: pip install -r requirements.txt",
+        "version_help": "Print the service version",
+        "logs_help": "View service logs (read locally; works even when the service is down)",
+        "logs_missing": "log file not found: {0}",
+        "logs_n_help": "Last N lines (default 30)",
+        "logs_f_help": "Follow mode (append live)",
+        "logs_follow_hint": "(following; Ctrl+C to stop)",
+        "logs_rotated": "(log rotated)",
+        "run_interrupted": "Interrupted. Check the task's state on the service with `gantry sessions`.",
+        "run_progress_default": "working",
     },
 }
 
@@ -347,34 +380,79 @@ def _connect_fail(args) -> int:
     return _fail(T["connect_failed"].format(args.url or DEFAULT_URL))
 
 
+def _http_detail(text: str, limit: int = 300) -> str:
+    """把服务端错误正文剥成干净的一行原因（FastAPI 是 {\"detail\": ...}，
+    可能还套一层 {\"detail\": {\"message\": ...}}）。剥不出就截断原样返回。"""
+    text = str(text or "").strip()
+    try:
+        obj = json.loads(text)
+    except Exception:                            # noqa: BLE001
+        return text[:limit]
+    if isinstance(obj, dict):
+        d = obj.get("detail")
+        if isinstance(d, dict):
+            d = d.get("message") or json.dumps(d, ensure_ascii=False)
+        if d:
+            return str(d)[:limit]
+        return json.dumps(obj, ensure_ascii=False)[:limit]
+    return text[:limit]
+
+
 # ────────────────────────── 子命令 ──────────────────────────
 
 def cmd_run(args) -> int:
-    """跑一个 Agent 任务（headless），打印结果。"""
+    """跑一个 Agent 任务（headless）。
+
+    长任务不再"死终端"：POST 放工作线程，主线程连会话的 events SSE
+    （/v1/agent/sessions/{sid}/events，快照 + 15s 心跳）画一行原位刷新的
+    进度（步数/阶段/详情）；Ctrl+C 随时可中断（心跳让阻塞读保持可唤醒）。
+    非 tty（管道/重定向）时跳过进度显示，只等最终结果。
+    """
     if not args.task.strip():
         return _fail(T["task_empty"])
+    sid = str(args.session or "").strip() or ("cli-" + uuid.uuid4().hex[:12])
     body = {
         "model": args.model,
         "stream": False,
         "agent_mode": True,
         "messages": [{"role": "user", "content": args.task}],
+        "session_id": sid,
     }
-    if args.session:
-        body["session_id"] = args.session
     if args.workspace:
         body["workspace"] = args.workspace
     if args.plan:
         body["plan_mode"] = True
     if args.sandbox:
         body["sandbox_mode"] = args.sandbox
-    with _client(args) as c:
+    result: dict = {}
+
+    def _post():
+        with _client(args) as c:
+            try:
+                result["r"] = c.post("/v1/agent/completions", json=body)
+            except BaseException as exc:         # noqa: BLE001 - 异常传回主线程
+                result["exc"] = exc
+
+    worker = threading.Thread(target=_post, daemon=True)
+    worker.start()
+    if sys.stdout.isatty():
         try:
-            r = c.post("/v1/agent/completions", json=body)
-        except httpx.ConnectError:
+            _show_run_progress(args, sid, lambda: not worker.is_alive())
+        except KeyboardInterrupt:
+            print("\n" + T["run_interrupted"])
+            return 130
+        except Exception:                        # noqa: BLE001 - 进度失败不影响任务
+            pass
+    worker.join()
+    if "exc" in result:
+        exc = result["exc"]
+        if isinstance(exc, httpx.ConnectError):
             return _connect_fail(args)
-        if r.status_code >= 400:
-            return _fail(f"HTTP {r.status_code}: {r.text[:300]}")
-        data = r.json()
+        return _fail(T["http_error"].format(exc))
+    r = result["r"]
+    if r.status_code >= 400:
+        return _fail(f"HTTP {r.status_code}: {_http_detail(r.text)}")
+    data = r.json()
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
         return 0
@@ -385,6 +463,65 @@ def cmd_run(args) -> int:
         print("\n" + T["run_summary"].format(len(steps), data.get("session_id"),
                                              data.get("workspace")), file=sys.stderr)
     return 0
+
+
+def _show_run_progress(args, sid: str, done_check) -> None:
+    """Agent 任务期间的实况进度：一行状态栏（\\r 原位刷新）。
+
+    会话可能还没建好（POST 线程刚起）：events 端点回 404 就退避重试。
+    done_check 为真（POST 已结束）时收尾并清掉状态行，让答案从行首打印。
+    """
+    shown = ""
+    while True:
+        if done_check():
+            break
+        try:
+            with _client(args) as c:
+                with c.stream("GET", f"/v1/agent/sessions/{sid}/events",
+                              timeout=60.0) as resp:
+                    if resp.status_code == 404:
+                        pass                        # 会话还没建好：退避重试
+                    elif resp.status_code >= 400:
+                        return
+                    else:
+                        for line in resp.iter_lines():
+                            line = str(line or "")
+                            if line.startswith(":"):
+                                continue                # 心跳
+                            ev = parse_sse_event(line)
+                            if not ev:
+                                continue
+                            data = ev.get("data") if ev.get("type") == "runtime" else ev
+                            if not isinstance(data, dict):
+                                continue
+                            parts = []
+                            phase = str(data.get("phase") or "")
+                            if phase and phase != "idle":
+                                parts.append(phase)
+                            detail = str(data.get("detail") or "")
+                            if detail:
+                                parts.append(detail)
+                            text = " · ".join(parts) or T["run_progress_default"]
+                            n = data.get("total_steps") or 0
+                            if n:
+                                text = f"[{n}] {text}"
+                            if text != shown:
+                                shown = text
+                                sys.stdout.write("\r" + text[:110] + "   ")
+                                sys.stdout.flush()
+                    if done_check():
+                        break
+        except httpx.ReadTimeout:
+            continue
+        except httpx.ConnectError:
+            time.sleep(0.5)
+            continue
+        except KeyboardInterrupt:
+            raise
+        time.sleep(0.3)                          # 404/断线后的退避
+    if shown:
+        sys.stdout.write("\r" + " " * min(len(shown) + 3, 110) + "\r")
+        sys.stdout.flush()
 
 
 def _model_rows(data: Any) -> list[dict]:
@@ -486,7 +623,7 @@ def _stream_chat_turn(c, body: dict, args) -> tuple[str, bool]:
     with c.stream("POST", "/v1/agent/completions", json=body,
                   timeout=60.0) as resp:
         if resp.status_code >= 400:
-            print(f"（HTTP {resp.status_code}: {resp.read().decode('utf-8', 'replace')[:200]}）",
+            print(f"（HTTP {resp.status_code}: {_http_detail(resp.read().decode('utf-8', 'replace'))}）",
                   file=sys.stderr)
             return sid, True
         ctype = resp.headers.get("content-type") or ""
@@ -568,6 +705,16 @@ def cmd_chat(args) -> int:
                 continue
             if line in ("/exit", "/quit", ":q"):
                 break
+            if line in ("/clear", "/cls"):
+                try:
+                    print("\x1b[2J\x1b[H", end="")    # Windows Terminal / 支持 ANSI 的终端
+                except Exception:                     # noqa: BLE001
+                    pass
+                try:
+                    os.system("cls")                  # 旧 conhost 兜底
+                except Exception:                     # noqa: BLE001
+                    pass
+                continue
             if line == "/new":
                 sid = ""
                 choosing_model = False
@@ -662,7 +809,7 @@ def cmd_chat(args) -> int:
                 print(T["turn_timeout"])
                 continue
             if r.status_code >= 400:
-                print(f"（HTTP {r.status_code}: {r.text[:200]}）", file=sys.stderr)
+                print(f"（HTTP {r.status_code}: {_http_detail(r.text)}）", file=sys.stderr)
                 continue
             data = r.json()
             sid = str(data.get("session_id") or sid)
@@ -712,7 +859,7 @@ def cmd_fanout(args) -> int:
         except httpx.ConnectError:
             return _connect_fail(args)
         if d.status_code >= 400:
-            return _fail(f"HTTP {d.status_code}: {d.text[:300]}")
+            return _fail(f"HTTP {d.status_code}: {_http_detail(d.text)}")
         data = d.json()
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
@@ -736,6 +883,64 @@ def cmd_status(args) -> int:
     else:
         print(format_health(d))
     return 0
+
+
+def cmd_version(args) -> int:
+    with _client(args) as c:
+        try:
+            d = _get(c, "/health")
+        except httpx.ConnectError:
+            return _connect_fail(args)
+    if args.json:
+        print(json.dumps({"name": d.get("name"), "version": d.get("version")},
+                         ensure_ascii=False))
+    else:
+        print(f"{d.get('name') or 'gantry'} v{d.get('version') or '?'}")
+    return 0
+
+
+def cmd_logs(args) -> int:
+    """服务日志（本地直读 data/logs/gantry.log）：服务挂了也能看。
+
+    -f 跟随模式按文件大小增量读取，轮转（文件变小）时重新从头跟。
+    """
+    from .logcfg import log_file
+
+    root = Path(__file__).resolve().parent.parent
+    path = log_file(root)
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return _fail(T["logs_missing"].format(path))
+    try:
+        data = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return _fail(T["logs_missing"].format(path))
+    for line in data.splitlines()[-args.n:]:
+        print(line)
+    if not args.follow:
+        return 0
+    # size 保持**字节**口径（上面 stat 的 st_size）：跟随循环用字节偏移 seek
+    print(T["logs_follow_hint"])
+    try:
+        while True:
+            time.sleep(1.0)
+            try:
+                new_size = path.stat().st_size
+            except OSError:
+                continue
+            if new_size < size:
+                size = 0                     # 轮转：从头跟
+                print(T["logs_rotated"])
+            elif new_size > size:
+                with path.open(encoding="utf-8", errors="replace") as f:
+                    f.seek(size)
+                    chunk = f.read()
+                size = new_size
+                sys.stdout.write(chunk)
+                sys.stdout.flush()
+    except KeyboardInterrupt:
+        return 0
 
 
 def cmd_sessions(args) -> int:
@@ -770,7 +975,7 @@ def cmd_sandbox(args) -> int:
             r = c.post("/v1/agent/sandbox", json={"mode": args.mode,
                                                   "persist": args.persist})
             if r.status_code >= 400:
-                return _fail(r.text[:300])
+                return _fail(_http_detail(r.text))
             print(json.dumps(r.json(), ensure_ascii=False))
         else:
             print(json.dumps(_get(c, "/v1/agent/sandbox"), ensure_ascii=False))
@@ -790,7 +995,7 @@ def cmd_plugins(args) -> int:
             path = "/v1/plugins/install" if args.action == "install" else "/v1/plugins/uninstall"
             r = c.post(path, json=payload)
             if r.status_code >= 400:
-                return _fail(r.text[:300])
+                return _fail(_http_detail(r.text))
             print(json.dumps(r.json(), ensure_ascii=False))
             return 0
         if args.action == "list":
@@ -805,7 +1010,7 @@ def cmd_plugins(args) -> int:
             return _fail(T["plugins_need_name"])
         r = c.post(f"/v1/plugins/{name}/{args.action}")
         if r.status_code >= 400:
-            return _fail(r.text[:300])
+            return _fail(_http_detail(r.text))
         print(json.dumps(r.json(), ensure_ascii=False))
     return 0
 
@@ -828,7 +1033,7 @@ def cmd_mcp(args) -> int:
                 return _fail(T["mcp_need_spec"])
             r = c.post("/v1/plugins/mcp/api/add", json={"name": args.name, "spec": spec})
             if r.status_code >= 400:
-                return _fail(r.text[:300])
+                return _fail(_http_detail(r.text))
             print(json.dumps(r.json(), ensure_ascii=False))
             return 0
         if args.action == "remove":
@@ -884,6 +1089,15 @@ def build_parser(lang: str = "zh") -> argparse.ArgumentParser:
     p = sub.add_parser("status", help=t["status_help"], parents=[_langp])
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("version", help=t["version_help"], parents=[_langp])
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_version)
+
+    p = sub.add_parser("logs", help=t["logs_help"], parents=[_langp])
+    p.add_argument("-n", type=int, default=30, help=t["logs_n_help"])
+    p.add_argument("-f", "--follow", action="store_true", help=t["logs_f_help"])
+    p.set_defaults(func=cmd_logs)
 
     p = sub.add_parser("fanout", help=t["fanout_help"], parents=[_langp])
     p.add_argument("--task", action="append", default=[], help=t["fanout_task_help"])
