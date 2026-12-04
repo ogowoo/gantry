@@ -651,10 +651,14 @@ async def run_agent(req: b.AgentRequest, attach_paths: list | None = None):
             _cleanup_mode = str(b.AGENT_CFG.get("copilot_cleanup", "off") or "off").strip().lower()
             try:
                 _st = b.AGENT_SESSIONS.get(sid) or {}
-                _web = b.providers_mod.split_provider_model(req.model) is None
+                # "是否走过 Copilot 网页通道"看**会话的 URL 记录**，不看本次请求的
+                # 模型：conversation_urls/current_url 只可能由网页通道写入；而
+                # req.model 是最后一轮的模型——中途切到提供商模型的会话按 req.model
+                # 判定会永远拿不到清理入口（用户实测：起步用 Copilot、中途切模型的
+                # 会话既不出现 🧹，也清不掉远端会话）。
                 _has_urls = bool((_st.get("conversation_urls") or []) or _st.get("current_url"))
                 _completed = str(_st.get("state")) == "completed"
-                if _web and _has_urls and _completed:
+                if _has_urls and _completed:
                     if _cleanup_mode == "auto":
                         asyncio.get_running_loop().create_task(_auto_copilot_cleanup(sid))
                     elif _cleanup_mode == "ask":

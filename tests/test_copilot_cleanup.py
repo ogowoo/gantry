@@ -188,5 +188,67 @@ class CleanupLedgerGuardTests(unittest.TestCase):
             shutil.rmtree(ws, ignore_errors=True)
 
 
+class LocalCopilotIndexTests(unittest.TestCase):
+    """盘点索引：conversation_urls 之外的 current_url 兜底 + 去重。
+
+    事故：只有 current_url 的旧会话在盘点里不可见，但删除路径认 current_url——
+    两处口径不一致，用户"看着没有、删又说有"。
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="cbp_index_"))
+        self.saved = b.AGENT_SESSIONS
+        self.store = SessionStore(self.tmp / "a.db")
+        b.AGENT_SESSIONS = self.store
+
+    def tearDown(self):
+        b.AGENT_SESSIONS = self.saved
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _index(self):
+        import gantry.api  # noqa: F401  先初始化 api，避免 routes_sessions↔api 循环导入
+        from gantry import routes_sessions
+        return routes_sessions._local_copilot_index()
+
+    def test_current_url_only_session_is_listed(self):
+        sid = self.store.create("task-legacy", "旧任务", str(self.tmp),
+                                "copilot-auto")["id"]
+        self.store.patch(sid, current_url=_copilot_url(9))   # 只有 current_url
+        idx = self._index()
+        hit = [x for x in idx if x["sid"] == sid]
+        self.assertEqual(len(hit), 1, "只有 current_url 的会话也要被盘点到")
+        self.assertEqual(hit[0]["count"], 1)
+
+    def test_dedupe_and_skip_empty(self):
+        sid = self.store.create("task-dup", "任务", str(self.tmp), "copilot-auto")["id"]
+        self.store.patch(sid, conversation_urls=[_copilot_url(1), _copilot_url(1)],
+                         current_url=_copilot_url(1))
+        empty = self.store.create("task-none", "无 URL", str(self.tmp),
+                                  "copilot-auto")["id"]
+        idx = self._index()
+        hit = [x for x in idx if x["sid"] == sid]
+        self.assertEqual(hit[0]["count"], 1, "重复 URL 要去重")
+        self.assertFalse([x for x in idx if x["sid"] == empty],
+                         "没有任何 URL 的会话不进盘点")
+
+
+class CleanupGateTests(unittest.TestCase):
+    """清理入口门槛：认会话的 URL 记录，不认本次请求的模型。
+
+    事故（用户实测）：起步用 Copilot、中途切到提供商模型的会话，最后一轮
+    req.model 是提供商 → `_web=False` → 🧹 永不出现、自动清理永不触发。
+    """
+
+    def test_gate_does_not_key_on_request_model(self):
+        src = (Path(__file__).resolve().parent.parent
+               / "gantry" / "agentrun.py").read_text(encoding="utf-8")
+        i = src.index("cleanup_suggested=1")
+        seg = src[max(0, i - 900):i]
+        self.assertNotIn("split_provider_model(req.model)", seg,
+                         "清理门槛不能按 req.model 判通道（中途切模型就漏）")
+        self.assertIn("_has_urls", seg)
+        self.assertIn("_completed", seg)
+
+
 if __name__ == "__main__":
     unittest.main()

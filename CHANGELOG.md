@@ -44,7 +44,15 @@
 - 
 
 ### Fixed
-- 
+- **中途切过模型的会话拿不到 Copilot 清理入口**（用户实测）：任务完成后的
+  清理建议/自动清理门槛按**本次请求的模型**（req.model）判"是否网页通道"——
+  起步用 Copilot、中途切到提供商模型的会话，最后一轮模型是提供商就永远
+  不出现 🧹、也永不自动清理。改为按会话的 URL 记录判定（conversation_urls/
+  current_url 只可能由网页通道写入）。
+- **盘点漏掉只有 current_url 的会话**：盘点索引只读 conversation_urls，
+  旧会话（URL 列表字段出现前创建）只有 current_url 就不可见，而删除路径
+  又认 current_url——口径不一致。两处统一走 `_local_copilot_index()`（含
+  current_url 兜底 + 去重）。
 
 ## [0.12.0-beta.52] - 2026-12-01
 

@@ -1107,6 +1107,26 @@ async def workspace_files(sid: str = "", q: str = "", limit: int = 50):
     return {"files": files, "root": str(root)}
 
 
+def _local_copilot_index() -> list[dict]:
+    """本地记录索引到的 Copilot 会话清单（按 Gantry 会话聚合）。
+
+    conversation_urls 之外把 current_url 也收进来：旧会话（URL 列表字段出现
+    之前创建的）只有 current_url，不带它盘点会漏掉一批、删除路径却又认它
+    （delete_all 会补 current_url）——两处口径必须一致。
+    """
+    local = []
+    for sess in b.AGENT_SESSIONS.list(include_archived=True, light=True):
+        urls = list(dict.fromkeys(sess.get("conversation_urls") or []))
+        cur = sess.get("current_url")
+        if cur and cur not in urls:
+            urls.append(cur)
+        if not urls:
+            continue
+        local.append({"sid": sess["id"], "title": sess.get("title") or "",
+                      "count": len(urls), "urls": urls})
+    return local
+
+
 @router.post("/v1/agent/copilot/cleanup-marked")
 async def cleanup_marked_copilot(payload: dict):
     """按会话标记清理远端 Copilot 会话（本地记录已删后也能用）。
@@ -1132,13 +1152,7 @@ async def cleanup_marked_copilot(payload: dict):
         raise HTTPException(409, "自动化浏览器未启动，无法访问 Copilot 侧栏")
     # 纯盘点（默认不扫侧栏）：只读本地库，不占窗口、不依赖浏览器
     if scan_only and not payload.get("include_sidebar"):
-        local = []
-        for sess in b.AGENT_SESSIONS.list(include_archived=True, light=True):
-            urls = sess.get("conversation_urls") or []
-            if not urls:
-                continue
-            local.append({"sid": sess["id"], "title": sess.get("title") or "",
-                          "count": len(urls), "urls": urls})
+        local = _local_copilot_index()
         return {"rows": [], "count": 0, "local": local,
                 "local_urls": sum(x["count"] for x in local)}
     stack = AsyncExitStack()
@@ -1148,13 +1162,7 @@ async def cleanup_marked_copilot(payload: dict):
             # 标题会被 Copilot 改写，侧栏标记行通常为 0（实测 0/41）：单屏快扫
             # 约 90s（逐元素 is_visible），只在 include_sidebar=true 时执行。
             sidebar_rows = await a.cd.scan_sidebar_markers(None, scroll=False)
-            local = []
-            for sess in b.AGENT_SESSIONS.list(include_archived=True, light=True):
-                urls = sess.get("conversation_urls") or []
-                if not urls:
-                    continue
-                local.append({"sid": sess["id"], "title": sess.get("title") or "",
-                              "count": len(urls), "urls": urls})
+            local = _local_copilot_index()
             total_urls = sum(x["count"] for x in local)
             return {"rows": sidebar_rows, "count": len(sidebar_rows),
                     "local": local, "local_urls": total_urls}
